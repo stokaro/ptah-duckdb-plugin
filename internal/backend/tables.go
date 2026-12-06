@@ -11,6 +11,7 @@ import (
 	"ptah.run/provider-sdk/provider"
 	providerruntime "ptah.run/provider-sdk/runtime"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableplan"
 )
 
@@ -23,14 +24,27 @@ func (*Provider) PrepareTables(ctx context.Context, request *protocol.PrepareTab
 		if err := ctx.Err(); err != nil {
 			return nil, status.FromContextError(err).Err()
 		}
-		if reason := tableplan.HNSWChangeRefusal(table); reason != "" {
+		if reason := tableplan.HNSWChangeRefusal(table, request.GetTargetFeatures()); reason != "" {
 			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition, reason)
 		}
 		prepared := &protocol.PreparedTable{Subject: proto.CloneOf(table.GetSubject()), ColumnPrimaryKeysPrepared: true,
 			ColumnPrimaryKeys: tableplan.PrimaryKey(table.GetDesired())}
-		if slices.Contains(request.GetTargetFeatures(), provider.IndexMethodsFeature) {
+		methods := slices.Contains(request.GetTargetFeatures(), provider.IndexMethodsFeature)
+		storage := slices.Contains(request.GetTargetFeatures(), provider.IndexStorageParametersFeature)
+		if methods || storage {
 			for _, index := range table.GetDesired().GetIndexes() {
-				prepared.Indexes = append(prepared.Indexes, &protocol.PreparedIndex{Name: index.GetName(), Method: tableplan.IndexMethod(index)})
+				ready := &protocol.PreparedIndex{Name: index.GetName()}
+				if methods {
+					ready.Method = tableplan.IndexMethod(index)
+				}
+				if storage && tableplan.IndexMethod(index) == "HNSW" {
+					parameters, err := duckdbsql.HNSWOptions(index.GetStorageParameters())
+					if err != nil {
+						return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
+					}
+					ready.StorageParameters = parameters
+				}
+				prepared.Indexes = append(prepared.Indexes, ready)
 			}
 		}
 		result.Tables = append(result.Tables, prepared)

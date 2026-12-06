@@ -3,8 +3,10 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,11 +89,6 @@ func checkHostHNSW(c *qt.C, policy extensionpolicy.Policy, path, schema string) 
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	assertVectorQuery(c, &registry, path)
 
-	changed := strings.Replace(added, "ef_construction = 128", "ef_construction = 256", 1)
-	output, err = planSchema(c, path, changed)
-	c.Assert(err, qt.IsNotNil, qt.Commentf("%s", output))
-	c.Assert(output, qt.Contains, `HNSW index "vector_search_chunk_index" changes persistent options`)
-
 	resized := strings.Replace(added, "FLOAT[3]", "FLOAT[4]", 1)
 	output, err = planSchema(c, path, resized)
 	c.Assert(err, qt.IsNotNil, qt.Commentf("%s", output))
@@ -100,7 +97,46 @@ func checkHostHNSW(c *qt.C, policy extensionpolicy.Policy, path, schema string) 
 	output, err = planSchema(c, path, added)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	c.Assert(output, qt.Equals, synced)
+	checkHNSWRebuild(c, path, added)
 	assertVectorQuery(c, &registry, path)
+}
+
+func checkHNSWRebuild(c *qt.C, path, original string) {
+	c.Helper()
+	changed := strings.Replace(original, "ef_construction = 128", "ef_construction = 256", 1)
+	plan, err := planSchema(c, path, changed)
+	if !hostComparesIndexStorage(c) {
+		c.Assert(err, qt.IsNotNil, qt.Commentf("%s", plan))
+		c.Assert(plan, qt.Contains, `HNSW index "vector_search_chunk_index" changes persistent options`)
+		return
+	}
+	c.Log("the host negotiated comparison of persistent index settings")
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", plan))
+	drop := strings.Index(plan, `DROP INDEX "main"."vector_search_chunk_index"`)
+	create := strings.Index(plan, `CREATE INDEX "vector_search_chunk_index"`)
+	c.Assert(drop >= 0 && create > drop, qt.IsTrue, qt.Commentf("%s", plan))
+	c.Assert(plan, qt.Contains, "ef_construction = 256")
+	output, err := applySchema(c, path, changed)
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
+
+	equivalent := strings.Replace(changed, "m = 16", "M = 016", 1)
+	plan, err = planSchema(c, path, equivalent)
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", plan))
+	c.Assert(plan, qt.Equals, synced)
+	c.Log("the rebuilt HNSW index converged after reopening")
+}
+
+func hostComparesIndexStorage(c *qt.C) bool {
+	c.Helper()
+	output, err := hostCommand(c, "providers", "check", "--json")
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
+	var report struct {
+		Provider struct {
+			Features []string `json:"features"`
+		} `json:"provider"`
+	}
+	c.Assert(json.Unmarshal([]byte(output), &report), qt.IsNil)
+	return slices.Contains(report.Provider.Features, provider.IndexStorageParametersFeature)
 }
 
 func assertHNSWInspectionRoundTrip(c *qt.C, path string) {

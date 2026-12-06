@@ -190,13 +190,12 @@ DuckDB 2.0.0's experimental HNSW persistence on its connections when trusted
 VSS is configured. The query-time setting `hnsw_ef_search` is separate from the
 stored definition.
 
-An unrelated additive change leaves the index and vectors in place. Ptah
-refuses an in-place change to the index's stored options because the shared
-index comparison does not plan a rebuild for that change. To make the change,
-review a migration that drops the named index and builds it with the new
-options. Building HNSW consumes time and memory, and the index is unavailable
-between a separately committed drop and create. A change to the indexed vector
-type requires a data migration with new vectors.
+An unrelated additive change leaves the index and vectors in place. A host
+that negotiates `schema.index-storage-parameters` plans a drop and rebuild
+of the named index when its stored options change. Review the migration
+before applying it because building HNSW consumes time and memory. Older
+hosts require an explicit migration to rebuild the index with new options.
+A change to the indexed vector type requires a data migration with new vectors.
 
 ### Full-text search indexes
 
