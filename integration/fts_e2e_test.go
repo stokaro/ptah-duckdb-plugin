@@ -11,12 +11,117 @@ import (
 	qt "github.com/frankban/quicktest"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
 
 const createFTS = "PRAGMA create_fts_index('chunk', 'id', 'body', stopwords = 'none')"
+
+func TestFTSOwnershipSurvivesReopeningAndRefusesExtraObjects(t *testing.T) {
+	c := testcheck.New(t)
+	_, policy := configuredFTSPolicy(c)
+	path := filepath.Join(c.TempDir(), "marked-search.duckdb")
+	registry := instances.NewRegistry(policy)
+	handle, err := registry.OpenFile(c.Context(), path, instances.ReadWrite)
+	c.Assert(err, qt.IsNil)
+	run(c, handle,
+		"CREATE TABLE chunk(id INTEGER PRIMARY KEY, body VARCHAR)",
+		"INSERT INTO chunk VALUES (1, 'blue bicycle'), (2, 'yellow train')",
+	)
+	definition := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
+		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
+	tx, err := handle.Conn().BeginTx(c.Context(), nil)
+	c.Assert(err, qt.IsNil)
+	create, err := definition.CreateSQL()
+	c.Assert(err, qt.IsNil)
+	decoded, err := ftsstate.ParseDeclaration(create)
+	c.Assert(err, qt.IsNil)
+	c.Assert((ftsstate.Operation{After: &decoded}).Apply(c.Context(), tx, "marked-search"), qt.IsNil)
+	c.Assert(tx.Commit(), qt.IsNil)
+	c.Assert(handle.Close(), qt.IsNil)
+
+	handle, err = registry.OpenFile(c.Context(), path, instances.ReadWrite)
+	c.Assert(err, qt.IsNil)
+	defer func() { _ = handle.Close() }()
+	owned, err := ftsstate.Read(c.Context(), handle.Conn(), "marked-search", definition.GeneratedSchema())
+	c.Assert(err, qt.IsNil)
+	c.Assert(owned.Definition, qt.DeepEquals, definition)
+	owners, err := catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{"main"})
+	c.Assert(err, qt.IsNil)
+	c.Assert(owners, qt.DeepEquals, []ftsstate.Ownership{owned})
+	_, err = catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{definition.GeneratedSchema()})
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" belongs to table "main"\."chunk"; select its source schema`)
+	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1})
+	run(c, handle, "CREATE TABLE fts_main_chunk.application_state(id INTEGER)")
+	_, err = ftsstate.Read(c.Context(), handle.Conn(), "marked-search", definition.GeneratedSchema())
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" contains missing or unrelated catalog objects`)
+	_, err = catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{"main"})
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" contains missing or unrelated catalog objects`)
+	tx, err = handle.Conn().BeginTx(c.Context(), nil)
+	c.Assert(err, qt.IsNil)
+	err = (ftsstate.Operation{Before: &definition}).Apply(c.Context(), tx, "marked-search")
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" contains missing or unrelated catalog objects`)
+	c.Assert(tx.Rollback(), qt.IsNil)
+	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1})
+}
+
+func TestFTSOwnedRebuildTracksTheNewDefinitionAndRows(t *testing.T) {
+	c := testcheck.New(t)
+	_, policy := configuredFTSPolicy(c)
+	registry := instances.NewRegistry(policy)
+	handle := openMemory(c, &registry, "rebuild")
+	run(c, handle, "CREATE TABLE chunk(id INTEGER PRIMARY KEY, body VARCHAR)",
+		"INSERT INTO chunk VALUES (1, 'blue bicycle'), (2, 'yellow train')")
+	before := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
+		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
+	tx, err := handle.Conn().BeginTx(c.Context(), nil)
+	c.Assert(err, qt.IsNil)
+	c.Assert((ftsstate.Operation{After: &before}).Apply(c.Context(), tx, "memory"), qt.IsNil)
+	c.Assert(tx.Commit(), qt.IsNil)
+	run(c, handle, "INSERT INTO chunk VALUES (3, 'red bicycle')")
+	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1})
+
+	after := before
+	after.Stemmer = "none"
+	tx, err = handle.Conn().BeginTx(c.Context(), nil)
+	c.Assert(err, qt.IsNil)
+	c.Assert((ftsstate.Operation{Before: &before, After: &after}).Apply(c.Context(), tx, "memory"), qt.IsNil)
+	c.Assert(tx.Commit(), qt.IsNil)
+
+	held, err := ftsstate.Read(c.Context(), handle.Conn(), "memory", before.GeneratedSchema())
+	c.Assert(err, qt.IsNil)
+	c.Assert(held.Definition, qt.DeepEquals, after)
+	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1, 3})
+}
+
+func TestFTSOwnershipLayoutIsIndependentOfIndexedRows(t *testing.T) {
+	c := testcheck.New(t)
+	_, policy := configuredFTSPolicy(c)
+	registry := instances.NewRegistry(policy)
+	definition := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
+		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
+
+	empty := ftsOwnershipMarker(c, &registry, definition, "empty")
+	populated := ftsOwnershipMarker(c, &registry, definition, "populated", "INSERT INTO chunk VALUES (42, 'blue bicycle')")
+
+	c.Assert(empty, qt.Equals, populated)
+}
+
+func ftsOwnershipMarker(c *qt.C, registry *instances.Registry, definition ftsstate.Definition, name string, seed ...string) string {
+	c.Helper()
+	handle := openMemory(c, registry, name)
+	run(c, handle, "CREATE TABLE chunk(id INTEGER PRIMARY KEY, body VARCHAR)")
+	run(c, handle, seed...)
+	create, err := definition.CreateSQL()
+	c.Assert(err, qt.IsNil)
+	run(c, handle, create)
+	marker, err := ftsstate.Record(c.Context(), handle.Conn(), "memory", definition)
+	c.Assert(err, qt.IsNil)
+	return marker
+}
 
 func TestProviderRefusesUnownedFTSInTheSourceSchemaScope(t *testing.T) {
 	c := testcheck.New(t)

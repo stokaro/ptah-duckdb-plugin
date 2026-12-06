@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -22,7 +23,8 @@ func (p *Provider) SplitMigration(ctx context.Context, request *protocol.SplitMi
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the migration split request is not one the provider can answer")
 	}
 	result := &protocol.MigrationSplit{}
-	result.Units, result.Refusal = migrationunits.Split(request.GetBody())
+	extensions := migrationunits.Extensions{FTS: slices.Contains(description.GetEngines()[0].GetFeatures(), ftsExtensionFeature)}
+	result.Units, result.Refusal = migrationunits.Split(request.GetBody(), extensions)
 	for _, assertion := range request.GetAssertions() {
 		verdict := &protocol.AssertionVerdict{ReadOnly: true}
 		if readOnly, reason := migrationunits.ReadOnly(assertion); !readOnly {
