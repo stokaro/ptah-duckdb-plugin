@@ -70,9 +70,9 @@ func TestFTSMigrationReplayKeepsOwnershipInScope(t *testing.T) {
 	assertFTSRollback(c, p, session, definition, drop)
 	after := definition
 	after.Stemmer = "none"
-	rebuild, err := after.MigrationCreateSQL()
+	rebuild, err := after.MigrationRebuildSQL()
 	c.Assert(err, qt.IsNil)
-	runFTSMigration(c, p, session, "rebuild", "INSERT INTO chunk VALUES (3, 'red bicycle');"+drop+";"+rebuild)
+	runFTSMigration(c, p, session, "rebuild", "INSERT INTO chunk VALUES (3, 'red bicycle');"+rebuild)
 
 	request := &protocol.CleanDevRequest{SessionId: session.GetId(), RequestId: "clean", Schemas: []string{"main"}}
 	cleaned, err := p.CleanDevDatabase(c.Context(), request)

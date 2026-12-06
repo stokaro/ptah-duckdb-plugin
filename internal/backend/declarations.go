@@ -10,11 +10,12 @@ import (
 	"ptah.run/provider-sdk/provider"
 	providerruntime "ptah.run/provider-sdk/runtime"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsmodel"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/macroplan"
 )
 
-// PlanDeclarations places authored macro definitions in the SQL export's
+// PlanDeclarations places native definitions in the SQL export's
 // creation graph. This graph has no observed database state.
 func (p *Provider) PlanDeclarations(ctx context.Context, request *protocol.PlanDeclarationsRequest) (*protocol.PlannedDeclarations, error) {
 	description := p.negotiatedDescription(ctx)
@@ -22,20 +23,18 @@ func (p *Provider) PlanDeclarations(ctx context.Context, request *protocol.PlanD
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
 	}
 	input := &protocol.PlanFeaturesRequest{PlanningId: request.GetDeclarationId(), CommonSteps: request.GetCommonSteps()}
+	plan := macroplan.Plan
+	if request.GetDeclarationId() == ftsmodel.ServiceID {
+		plan = ftsmodel.Plan
+	}
 	for i, object := range request.GetObjects() {
-		value := object.GetValue().GetValue()
-		definition, err := macroobject.DefinitionOf(value, protocol.ValueInput_DESIRED)
-		if err != nil {
-			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
-		}
-		owner := macroobject.Owner("", value.GetOwner().GetSchema(), value.GetOwner().GetName())
-		create, err := macroobject.CaptureChange("declare-macro-"+strconv.Itoa(i), owner, nil, &definition)
+		create, err := declarationChange("declare-native-"+strconv.Itoa(i), object.GetValue().GetValue())
 		if err != nil {
 			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
 		}
 		input.Changes = append(input.Changes, &protocol.PlanningChange{Subject: proto.CloneOf(object.GetSubject()), Value: create})
 	}
-	planned, err := macroplan.Plan(ctx, input)
+	planned, err := plan(ctx, input)
 	if err != nil {
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
 	}
@@ -46,4 +45,20 @@ func (p *Provider) PlanDeclarations(ctx context.Context, request *protocol.PlanD
 		})
 	}
 	return result, nil
+}
+
+func declarationChange(id string, value *protocol.Envelope) (*protocol.NormalizedValue, error) {
+	if value.GetKind() == ftsmodel.Kind {
+		definition, err := ftsmodel.DefinitionOf(value, protocol.ValueInput_DESIRED)
+		if err != nil {
+			return nil, err
+		}
+		return ftsmodel.CaptureChange(id, protocol.ValueInput_CHANGE, ftsmodel.Change{After: &definition})
+	}
+	definition, err := macroobject.DefinitionOf(value, protocol.ValueInput_DESIRED)
+	if err != nil {
+		return nil, err
+	}
+	owner := macroobject.Owner("", value.GetOwner().GetSchema(), value.GetOwner().GetName())
+	return macroobject.CaptureChange(id, owner, nil, &definition)
 }

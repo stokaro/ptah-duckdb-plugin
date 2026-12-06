@@ -19,6 +19,7 @@ const migrationMarker = "/* ptah:owned-fts */"
 type MigrationStatement struct {
 	create        *Definition
 	schema, table string
+	rebuild       bool
 }
 
 // MigrationCreateSQL marks a create pragma so the migration runner records
@@ -29,6 +30,16 @@ func (d Definition) MigrationCreateSQL() (string, error) {
 		return "", err
 	}
 	return migrationMarker + " " + statement, nil
+}
+
+// MigrationRebuildSQL emits one replay unit. The runner implements overwrite
+// by verifying ownership and replacing the index in the caller's transaction.
+func (d Definition) MigrationRebuildSQL() (string, error) {
+	statement, err := d.MigrationCreateSQL()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(statement, ")") + ", overwrite = true)", nil
 }
 
 // MigrationDropSQL marks a drop pragma so the migration runner verifies
@@ -50,11 +61,7 @@ func ParseMigrationStatement(text string, statement sqltext.Statement) (*Migrati
 	}
 	switch words[1] {
 	case "CREATE_FTS_INDEX":
-		definition, err := parseDeclaration(statement)
-		if err != nil {
-			return nil, err
-		}
-		return &MigrationStatement{create: &definition}, nil
+		return parseMigrationCreate(statement)
 	case "DROP_FTS_INDEX":
 		if len(words) != 5 || words[2] != "(" || words[4] != ")" {
 			return nil, fmt.Errorf("a DuckDB FTS drop needs one literal source table")
@@ -66,6 +73,21 @@ func ParseMigrationStatement(text string, statement sqltext.Statement) (*Migrati
 		return &MigrationStatement{schema: schema, table: table}, nil
 	}
 	return nil, fmt.Errorf("a DuckDB FTS migration only supports creating or dropping an owned index")
+}
+
+func parseMigrationCreate(statement sqltext.Statement) (*MigrationStatement, error) {
+	words := statement.Words
+	rebuild := len(words) >= 5 && slices.Equal(words[len(words)-5:], []string{",", "OVERWRITE", "=", "TRUE", ")"})
+	if rebuild {
+		before := len(words) - 5
+		statement.Words = slices.Concat(words[:before], []string{")"})
+		statement.SourceWords = slices.Concat(statement.SourceWords[:before], []string{")"})
+	}
+	definition, err := parseDeclaration(statement)
+	if err != nil {
+		return nil, err
+	}
+	return &MigrationStatement{create: &definition, rebuild: rebuild}, nil
 }
 
 func isMigrationStatement(text string, statement sqltext.Statement) bool {
@@ -118,10 +140,13 @@ func MigrationStatementOf(text string) (*MigrationStatement, error) {
 // A drop checks the complete persisted definition and generated layout
 // before changing the catalog.
 func (stmt *MigrationStatement) Apply(ctx context.Context, tx *sql.Tx, database string) error {
-	if stmt.create != nil {
+	if stmt.create != nil && !stmt.rebuild {
 		return (Operation{After: stmt.create}).Apply(ctx, tx, database)
 	}
 	source := Definition{Schema: stmt.schema, Table: stmt.table}
+	if stmt.rebuild {
+		source = *stmt.create
+	}
 	owned, err := Read(ctx, tx, database, source.GeneratedSchema())
 	if err != nil {
 		return err
@@ -129,6 +154,9 @@ func (stmt *MigrationStatement) Apply(ctx context.Context, tx *sql.Tx, database 
 	definition := owned.Definition
 	if !sameSource(source, definition) {
 		return fmt.Errorf("FTS schema %q belongs to a different source table", source.GeneratedSchema())
+	}
+	if stmt.rebuild {
+		return (Operation{Before: &definition, After: stmt.create}).Apply(ctx, tx, database)
 	}
 	return dropOwned(ctx, tx, definition)
 }
