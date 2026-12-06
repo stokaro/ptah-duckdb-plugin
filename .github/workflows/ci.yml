@@ -183,6 +183,7 @@ jobs:
         if: steps.host.outputs.skip != 'true'
         env:
           PTAH_HOST_TEST_BIN: ${{ runner.temp }}/ptah
+          PTAH_HOST_TEST_REF: ${{ steps.host.outputs.ref }}
         run: |
           set -o pipefail
           go test -race -tags integration ./integration -run '^TestHost' -count=1 -v -timeout 30m | tee "$RUNNER_TEMP/host-tests.log"

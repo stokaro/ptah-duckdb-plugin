@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,6 +53,20 @@ func TestHostManagesAStoredHNSWIndex(t *testing.T) {
 	_, policy := configuredVSSPolicy(c)
 	path := filepath.Join(c.TempDir(), "vectors.duckdb")
 	schema := hnswTable + "\n" + hnswIndex
+	checkHostHNSW(c, policy, path, schema)
+}
+
+func checkHostHNSW(c *qt.C, policy extensionpolicy.Policy, path, schema string) {
+	c.Helper()
+	// Ptah v0.39.0 predates the shared reader fix for FLOAT[3]. Check
+	// the named refusal on that released host, and run the complete
+	// lifecycle on master and later releases.
+	if os.Getenv("PTAH_HOST_TEST_REF") == "v0.39.0" {
+		output, err := planSchema(c, path, schema)
+		c.Assert(err, qt.IsNotNil, qt.Commentf("%s", output))
+		c.Assert(output, qt.Contains, "unsupported column attribute: 3")
+		return
+	}
 	output, err := applySchema(c, path, schema)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	registry := instances.NewRegistry(policy)
@@ -62,6 +77,7 @@ func TestHostManagesAStoredHNSWIndex(t *testing.T) {
 	output, err = planSchema(c, path, schema)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	c.Assert(output, qt.Equals, synced)
+	assertHNSWInspectionRoundTrip(c, path)
 
 	added := strings.Replace(schema, "FLOAT[3]);", "FLOAT[3], label VARCHAR);", 1)
 	output, err = planSchema(c, path, added)
@@ -85,6 +101,18 @@ func TestHostManagesAStoredHNSWIndex(t *testing.T) {
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	c.Assert(output, qt.Equals, synced)
 	assertVectorQuery(c, &registry, path)
+}
+
+func assertHNSWInspectionRoundTrip(c *qt.C, path string) {
+	c.Helper()
+	extracted, err := hostCommand(c, "schema", "inspect", "--db-url", fileAddress(path), "--format", "sql")
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", extracted))
+	c.Assert(extracted, qt.Contains, "USING HNSW")
+	c.Assert(extracted, qt.Contains, "ef_construction = 128")
+	c.Assert(extracted, qt.Contains, "cosine")
+	plan, err := planSchema(c, path, extracted)
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", plan))
+	c.Assert(plan, qt.Equals, synced)
 }
 
 func configuredVSSPolicy(c *qt.C) (string, extensionpolicy.Policy) {
