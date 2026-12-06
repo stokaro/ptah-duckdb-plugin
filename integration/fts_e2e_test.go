@@ -11,6 +11,7 @@ import (
 	qt "github.com/frankban/quicktest"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
@@ -48,9 +49,16 @@ func TestFTSOwnershipSurvivesReopeningAndRefusesExtraObjects(t *testing.T) {
 	owned, err := ftsstate.Read(c.Context(), handle.Conn(), "marked-search", definition.GeneratedSchema())
 	c.Assert(err, qt.IsNil)
 	c.Assert(owned.Definition, qt.DeepEquals, definition)
+	owners, err := catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{"main"})
+	c.Assert(err, qt.IsNil)
+	c.Assert(owners, qt.DeepEquals, []ftsstate.Ownership{owned})
+	_, err = catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{definition.GeneratedSchema()})
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" belongs to table "main"\."chunk"; select its source schema`)
 	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1})
 	run(c, handle, "CREATE TABLE fts_main_chunk.application_state(id INTEGER)")
 	_, err = ftsstate.Read(c.Context(), handle.Conn(), "marked-search", definition.GeneratedSchema())
+	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" contains missing or unrelated catalog objects`)
+	_, err = catalog.ReadFTSOwnership(c.Context(), handle.Conn(), "marked-search", []string{"main"})
 	c.Assert(err, qt.ErrorMatches, `FTS schema "fts_main_chunk" contains missing or unrelated catalog objects`)
 	tx, err = handle.Conn().BeginTx(c.Context(), nil)
 	c.Assert(err, qt.IsNil)

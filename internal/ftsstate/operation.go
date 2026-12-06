@@ -48,9 +48,13 @@ func (op Operation) drop(ctx context.Context, tx *sql.Tx, database string) error
 	if !equalDefinitions(owned.Definition, before) {
 		return fmt.Errorf("FTS schema %q differs from the planned definition", before.GeneratedSchema())
 	}
-	if after := op.After; after != nil && (before.Schema != after.Schema || before.Table != after.Table) {
+	if after := op.After; after != nil && !sameSource(before, *after) {
 		return fmt.Errorf("a DuckDB FTS rebuild keeps the same source table")
 	}
+	return dropOwned(ctx, tx, before)
+}
+
+func dropOwned(ctx context.Context, tx *sql.Tx, before Definition) error {
 	statement, err := before.DropSQL()
 	if err != nil {
 		return err

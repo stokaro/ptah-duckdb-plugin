@@ -13,7 +13,8 @@ import (
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ddl"
 )
 
-const ownershipPrefix = "ptah.duckdb.fts/v1 "
+// OwnershipPrefix identifies the generated docs table's ownership record.
+const OwnershipPrefix = "ptah.duckdb.fts/v1 "
 
 // Queryer is the catalog reader of a connection or a transaction.
 type Queryer interface {
@@ -50,7 +51,7 @@ func Record(ctx context.Context, db Queryer, database string, definition Definit
 	if err != nil {
 		return "", err
 	}
-	return "COMMENT ON TABLE " + ddl.Qualified(generated, "docs") + " IS " + ddl.Literal(ownershipPrefix+string(serialized)), nil
+	return "COMMENT ON TABLE " + ddl.Qualified(generated, "docs") + " IS " + ddl.Literal(OwnershipPrefix+string(serialized)), nil
 }
 
 // Read accepts a generated schema only when a persisted definition names its
@@ -59,10 +60,10 @@ func Read(ctx context.Context, db Queryer, database, schema string) (Ownership, 
 	var comment sql.NullString
 	err := db.QueryRowContext(ctx, `SELECT comment FROM duckdb_tables()
 		WHERE database_name = $1 AND schema_name = $2 AND table_name = 'docs' AND NOT internal`, database, schema).Scan(&comment)
-	if err != nil || !comment.Valid || !strings.HasPrefix(comment.String, ownershipPrefix) {
+	if err != nil || !comment.Valid || !strings.HasPrefix(comment.String, OwnershipPrefix) {
 		return Ownership{}, fmt.Errorf("FTS schema %q has no provider-owned index definition", schema)
 	}
-	serialized := strings.TrimPrefix(comment.String, ownershipPrefix)
+	serialized := strings.TrimPrefix(comment.String, OwnershipPrefix)
 	var owner Ownership
 	if err := json.Unmarshal([]byte(serialized), &owner); err != nil || owner.Definition.Validate() != nil ||
 		asciiFold(owner.Definition.GeneratedSchema()) != asciiFold(schema) {

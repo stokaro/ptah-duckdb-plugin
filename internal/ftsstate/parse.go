@@ -18,11 +18,15 @@ func ParseDeclaration(text string) (Definition, error) {
 	if err != nil || len(statements) != 1 {
 		return Definition{}, fmt.Errorf("a DuckDB FTS declaration needs one CREATE_FTS_INDEX pragma")
 	}
-	words := statements[0].Words
+	return parseDeclaration(statements[0])
+}
+
+func parseDeclaration(statement sqltext.Statement) (Definition, error) {
+	words := statement.Words
 	if len(words) < 9 || !slices.Equal(words[:3], []string{"PRAGMA", "CREATE_FTS_INDEX", "("}) || words[len(words)-1] != ")" {
 		return Definition{}, fmt.Errorf("a DuckDB FTS declaration needs one CREATE_FTS_INDEX pragma")
 	}
-	arguments := statements[0].SourceWords[3 : len(words)-1]
+	arguments := statement.SourceWords[3 : len(words)-1]
 	schema, table, err := sourceName(arguments[0])
 	if err != nil {
 		return Definition{}, err

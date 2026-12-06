@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -11,7 +12,9 @@ import (
 	"ptah.run/provider-sdk/provider"
 	providerruntime "ptah.run/provider-sdk/runtime"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/devclean"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 )
 
@@ -25,9 +28,9 @@ func (p *Provider) ListDevObjects(ctx context.Context, request *protocol.ListDev
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	inventory, err := devclean.Read(ctx, current.handle.Conn(), request.GetSchemas())
+	inventory, err := devclean.Read(ctx, current.handle.Conn(), current.database, request.GetSchemas())
 	if err != nil {
-		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")
+		return nil, devInventoryError(ctx, err)
 	}
 	result := &protocol.DevObjects{Complete: true}
 	for _, object := range inventory.Objects {
@@ -47,9 +50,9 @@ func (p *Provider) CleanDevDatabase(ctx context.Context, request *protocol.Clean
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	inventory, err := devclean.Read(ctx, current.handle.Conn(), request.GetSchemas())
+	inventory, err := devclean.Read(ctx, current.handle.Conn(), current.database, request.GetSchemas())
 	if err != nil {
-		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")
+		return nil, devInventoryError(ctx, err)
 	}
 	result := &protocol.DevCleanup{RequestId: request.GetRequestId(), Outcome: protocol.DevCleanup_CLEANED}
 	if len(inventory.Steps) == 0 {
@@ -67,7 +70,7 @@ func (p *Provider) CleanDevDatabase(ctx context.Context, request *protocol.Clean
 	var refusal error
 	err = runInTransaction(ctx, current.handle.Conn(), func(tx *sql.Tx) error {
 		for i, step := range inventory.Steps {
-			if _, err := tx.ExecContext(ctx, step.Statement); err != nil {
+			if err := step.Apply(ctx, tx, current.database); err != nil {
 				refused, refusal = &inventory.Steps[i], err
 				return err
 			}
@@ -88,6 +91,13 @@ func (p *Provider) CleanDevDatabase(ctx context.Context, request *protocol.Clean
 	return result, nil
 }
 
+func devInventoryError(ctx context.Context, err error) error {
+	if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
+		return providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
+	}
+	return callFailed(ctx, "the provider could not read the DuckDB catalog")
+}
+
 // devReference names an object of the session's database.
 func (s *session) devReference(object devclean.Object) *protocol.Reference {
 	return &protocol.Reference{Engine: engineID, Database: s.database, Schema: object.Schema, Kind: object.Kind, Name: object.Name}
@@ -105,11 +115,25 @@ func (p *Provider) GuardReplay(ctx context.Context, request *protocol.GuardRepla
 	}
 	result := &protocol.GuardedReplay{Verdicts: make([]*protocol.ReplayVerdict, 0, len(request.GetStatements()))}
 	for _, statement := range request.GetStatements() {
-		operation := devclean.Replay(statement)
+		operation := replayRefusal(statement, description.GetEngines()[0].GetFeatures())
 		result.Verdicts = append(result.Verdicts, &protocol.ReplayVerdict{Refused: operation != "", Operation: operation})
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
 	return result, nil
+}
+
+func replayRefusal(statement string, features []string) string {
+	fts, err := ftsstate.MigrationStatementOf(statement)
+	switch {
+	case err != nil:
+		return "the FTS statement does not specify a supported owned index operation"
+	case fts != nil && !slices.Contains(features, ftsExtensionFeature):
+		return "the migration needs the configured trusted DuckDB FTS extension"
+	case fts != nil:
+		return ""
+	default:
+		return devclean.Replay(statement)
+	}
 }

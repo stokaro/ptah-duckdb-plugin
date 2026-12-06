@@ -2,13 +2,17 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/duckdb/duckdb-go/v2"
 	"google.golang.org/grpc/codes"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 	providerruntime "ptah.run/provider-sdk/runtime"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 )
 
 // Execute runs the units of one request in order and reports how many of them
@@ -25,34 +29,26 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 		return nil, err
 	}
 	units := request.GetUnits()
-	statements := make([]string, len(units))
-	for i, unit := range units {
-		statement, ok := unit.GetBody().(*protocol.Unit_Sql)
-		if !ok {
-			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the provider runs SQL units only")
-		}
-		statements[i] = statement.Sql
+	statements, err := p.executionStatements(ctx, request)
+	if err != nil {
+		return nil, err
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	var run interface {
-		ExecContext(context.Context, string, ...any) (interface{ RowsAffected() (int64, error) }, error)
-	}
+	var run sqlExecutor = current.handle.Conn()
 	var record *transaction
 	if id := request.GetTransactionId(); id != "" {
 		if record, err = current.openTransaction(id); err != nil {
 			return nil, err
 		}
-		run = txExec{record}
-	} else {
-		run = connExec{current}
+		run = record.tx
 	}
 	var applied uint32
 	for _, statement := range statements {
 		if err := ctx.Err(); err != nil {
 			return stoppedAt(applied, fmt.Sprintf("the call ended before unit %d of %d ran", applied+1, len(units))), nil
 		}
-		if _, err := run.ExecContext(ctx, statement); err != nil {
+		if err := statement.apply(ctx, run, record, current.database); err != nil {
 			if record != nil {
 				record.failed = true
 			}
@@ -67,18 +63,52 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 	return &protocol.Execution{Outcome: protocol.Execution_APPLIED, AppliedCount: applied}, nil
 }
 
-// connExec runs a statement on a session's own connection.
-type connExec struct{ current *session }
-
-func (c connExec) ExecContext(ctx context.Context, statement string, args ...any) (interface{ RowsAffected() (int64, error) }, error) {
-	return c.current.handle.Conn().ExecContext(ctx, statement, args...)
+type executionStatement struct {
+	sql string
+	fts *ftsstate.MigrationStatement
 }
 
-// txExec runs a statement in a handle's transaction.
-type txExec struct{ record *transaction }
+func (p *Provider) executionStatements(ctx context.Context, request *protocol.ExecuteRequest) ([]executionStatement, error) {
+	statements := make([]executionStatement, 0, len(request.GetUnits()))
+	for _, unit := range request.GetUnits() {
+		statement, ok := unit.GetBody().(*protocol.Unit_Sql)
+		if !ok {
+			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the provider runs SQL units only")
+		}
+		fts, err := ftsstate.MigrationStatementOf(statement.Sql)
+		if err != nil {
+			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
+		}
+		if fts != nil {
+			if err := p.requireFTSTransaction(ctx, request.GetTransactionId()); err != nil {
+				return nil, err
+			}
+		}
+		statements = append(statements, executionStatement{sql: statement.Sql, fts: fts})
+	}
+	return statements, nil
+}
 
-func (t txExec) ExecContext(ctx context.Context, statement string, args ...any) (interface{ RowsAffected() (int64, error) }, error) {
-	return t.record.tx.ExecContext(ctx, statement, args...)
+func (p *Provider) requireFTSTransaction(ctx context.Context, transaction string) error {
+	if !slices.Contains(p.negotiatedDescription(ctx).GetEngines()[0].GetFeatures(), ftsExtensionFeature) {
+		return providerruntime.ErrorWithReason(codes.FailedPrecondition, "the migration needs the configured trusted DuckDB FTS extension")
+	}
+	if transaction == "" {
+		return providerruntime.ErrorWithReason(codes.FailedPrecondition, "a DuckDB FTS change requires a migration transaction")
+	}
+	return nil
+}
+
+type sqlExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (stmt executionStatement) apply(ctx context.Context, run sqlExecutor, record *transaction, database string) error {
+	if stmt.fts != nil {
+		return stmt.fts.Apply(ctx, record.tx, database)
+	}
+	_, err := run.ExecContext(ctx, stmt.sql)
+	return err
 }
 
 // stoppedAt reports a batch that ran applied units and then stopped before
