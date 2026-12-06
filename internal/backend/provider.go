@@ -41,6 +41,7 @@ import (
 	"github.com/stokaro/ptah-duckdb-plugin/internal/buildversion"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/scratch"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableop"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableplan"
@@ -61,7 +62,7 @@ const defaultSchema = "main"
 // semanticIdentity names what the provider's readings and statements mean. A
 // saved plan binds to it, so it changes when the same input would mean
 // something else.
-const semanticIdentity = "duckdb-1"
+const semanticIdentity = "duckdb-2"
 
 // sequenceStartIsNextValueFeature tells a host that DuckDB's catalog reports
 // the sequence counter's next value as start_value, not the START value used
@@ -79,9 +80,8 @@ const (
 )
 
 // minimumContract is the oldest minor of contract 26 a host must speak to
-// start the provider. Contract 26 resets the compatible-addition counter, so
-// its first host is 26.0. The provider still requires table ownership and the
-// working-directory behavior through negotiated features.
+// start the provider. Scalar macro declarations require the separately
+// negotiated SQL statement claims feature.
 const minimumContract = 0
 
 // Provider serves the duckdb engine. The zero value is ready to use, and one
@@ -145,6 +145,10 @@ func providerFeatures(policy extensionpolicy.Policy) []string {
 		provider.RenderFeature,
 		provider.ExecuteFeature,
 		provider.AnalyzeSQLFeature,
+		provider.DecodeSourceFeature,
+		provider.SQLStatementsFeature,
+		provider.SchemaDeclarationsFeature,
+		provider.ValueContextFeature,
 		// A failed call carries a reason the provider wrote.
 		provider.ErrorReasonsFeature,
 		// The provider owns the lifecycle of the engine's tables: it checks a
@@ -201,6 +205,10 @@ func providerFeatures(policy extensionpolicy.Policy) []string {
 		provider.EnumColumnsFeature,
 		// The provider normalizes its table operations.
 		provider.NormalizeValuesFeature,
+		provider.ConvertValuesFeature,
+		provider.CompareModelsFeature,
+		provider.ScopeSelectionsFeature,
+		provider.ReverseChangesFeature,
 		// Views, sequences, comments and schemas travel on the common-object
 		// wire, and the provider decides whether a declared view's query and
 		// the one DuckDB holds are one query; see CompareViewQueries.
@@ -253,11 +261,27 @@ func DescriptionWithExtensionPolicy(policy extensionpolicy.Policy) *protocol.Des
 			ReleaseLines:  releaseLines(),
 			Features:      append([]string(nil), features...),
 			CommonObjects: &protocol.CommonObjectSupport{Kinds: commonObjectKinds()},
-			ValueModels:   []*protocol.ValueModel{tableop.Model()},
+			SqlSchema:     &protocol.SQLSchemaDeclaration{Mode: protocol.SQLSchemaDeclaration_FRAGMENTS, Statements: macroStatements()},
+			ValueModels:   append([]*protocol.ValueModel{tableop.Model()}, macroobject.Models()...),
+			ScopeSelections: []*protocol.ScopeSelection{{
+				Kind: macroobject.Kind, SelectorType: "macro", Naming: protocol.ScopeSelection_IN_SCHEMA,
+			}},
 			// DuckDB's type lists an enum column's values: ENUM('a', 'b').
 			EnumColumns: &protocol.EnumColumns{Form: protocol.EnumColumns_VALUES_TYPE},
 			Planning: []*protocol.ModelPlanning{{
 				Id: tableplan.ServiceID, OwnsTables: true, OperationKinds: []string{tableop.Kind},
+			}, {
+				Id: macroobject.ServiceID, ChangeKinds: []string{macroobject.ChangeKind}, OperationKinds: []string{macroobject.OperationKind},
+			}},
+			Comparisons: []*protocol.ModelComparison{{
+				Id: macroobject.ServiceID, Placement: protocol.ModelComparison_OBJECTS,
+				Kinds: []string{macroobject.Kind}, ChangeKinds: []string{macroobject.ChangeKind},
+			}},
+			Reversals: []*protocol.ModelReversal{{
+				Id: macroobject.ServiceID, ChangeKinds: []string{macroobject.ChangeKind},
+			}},
+			Declarations: []*protocol.ModelDeclarations{{
+				Id: macroobject.ServiceID, Kinds: []string{macroobject.Kind}, OperationKinds: []string{macroobject.OperationKind},
 			}},
 		}},
 	}

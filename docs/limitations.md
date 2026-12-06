@@ -41,7 +41,8 @@ describe:
 
 | Object in the database | Reason |
 | --- | --- |
-| A macro, scalar or table | The provider does not model macros yet. |
+| A table macro or an overloaded macro | The provider models persistent scalar macros with a single signature. |
+| A scalar macro, with a host that does not read `source.sql-statements` | Such a host cannot describe scalar macros from SQL input. |
 | A type made with `CREATE TYPE` | The provider does not model named types yet. A column of such a type holds the type the name stands for and reads as that type. |
 | A `UNIQUE` constraint over more than one column, for a Ptah that does not read `schema.observed-unique-constraints` | Such a Ptah has no field for it. |
 | Two constraints of one table under one name, such as two `CHECK`s on the same column | DuckDB keeps no constraint names, so a read cannot tell them apart. |

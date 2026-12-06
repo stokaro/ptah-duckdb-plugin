@@ -10,9 +10,9 @@
 // read leaves out. Each refusal is a property of DuckDB measured on the
 // embedded version, or a shape the protocol cannot carry yet:
 //
-//   - a macro or a type created with CREATE TYPE, which the provider does
-//     not model; a column of such a type holds the type it stands for, and
-//     reads as that;
+//   - a table macro, overloaded scalar macro or a type created with CREATE
+//     TYPE, which the provider does not model; a column of such a type holds
+//     the type it stands for, and reads as that;
 //   - a column type the provider does not know (see coltype);
 //   - a UNIQUE constraint over more than one column, which no field of an
 //     observed table carries;
@@ -29,9 +29,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/coltype"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 )
 
 // Unsupported is an object a read does not describe, with the reason the
@@ -52,6 +54,7 @@ type Schema struct {
 	Tables    []Table
 	Views     []View
 	Sequences []Sequence
+	Macros    []Macro
 }
 
 // Table is one base table.
@@ -143,6 +146,23 @@ type Sequence struct {
 	Comment                    string
 }
 
+// Macro is one persistent, non-overloaded scalar macro. Parameters are in
+// declaration order and Body is the expression DuckDB stores without running
+// it.
+type Macro struct {
+	Name       string
+	Parameters []MacroParameter
+	Body       string
+}
+
+// MacroParameter is one scalar macro parameter. Type is empty for an untyped
+// parameter. Default is nil for a required parameter.
+type MacroParameter struct {
+	Name    string
+	Type    string
+	Default *string
+}
+
 // Querier runs a query; a *sql.Conn is one.
 type Querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -171,7 +191,7 @@ func Schemas(ctx context.Context, conn Querier, database string) ([]string, erro
 
 // Read reads schema of database. It fails with an *Unsupported for an object
 // it does not describe, and with the driver's error for a failed query.
-func Read(ctx context.Context, conn Querier, database, schema string) (Schema, error) {
+func Read(ctx context.Context, conn Querier, database, schema string, sources ...*macrostate.State) (Schema, error) {
 	if err := refuseUnmodeled(ctx, conn, database, schema); err != nil {
 		return Schema{}, err
 	}
@@ -187,22 +207,22 @@ func Read(ctx context.Context, conn Querier, database, schema string) (Schema, e
 	if err != nil {
 		return Schema{}, err
 	}
-	return Schema{Name: schema, Tables: tables, Views: views, Sequences: sequences}, nil
+	var source *macrostate.State
+	if len(sources) > 0 {
+		source = sources[0]
+	}
+	macros, err := readMacros(ctx, conn, database, schema, source)
+	if err != nil {
+		return Schema{}, err
+	}
+	return Schema{Name: schema, Tables: tables, Views: views, Sequences: sequences, Macros: macros}, nil
 }
 
-// refuseUnmodeled refuses a macro or a named type in the schema.
+// refuseUnmodeled refuses a named type in the schema. readMacros applies the
+// scalar-macro shape refusals after reading the complete function inventory.
 func refuseUnmodeled(ctx context.Context, conn Querier, database, schema string) error {
-	var name, kind string
-	err := queryRow(ctx, conn, &[]any{&name, &kind},
-		"SELECT function_name, function_type FROM duckdb_functions() WHERE database_name = $1 AND schema_name = $2 AND NOT internal "+
-			"ORDER BY function_name LIMIT 1", database, schema)
-	switch {
-	case err == nil:
-		return unsupported("schema %q holds %s %q, which the provider does not read", schema, macroKind(kind), name)
-	case !errors.Is(err, sql.ErrNoRows):
-		return err
-	}
-	err = queryRow(ctx, conn, &[]any{&name},
+	var name string
+	err := queryRow(ctx, conn, &[]any{&name},
 		"SELECT type_name FROM duckdb_types() WHERE database_name = $1 AND schema_name = $2 AND NOT internal ORDER BY type_name LIMIT 1",
 		database, schema)
 	switch {
@@ -214,15 +234,93 @@ func refuseUnmodeled(ctx context.Context, conn Querier, database, schema string)
 	return nil
 }
 
-// macroKind names a user function the way CREATE MACRO does.
-func macroKind(kind string) string {
-	switch kind {
-	case "macro":
-		return "macro"
-	case "table_macro":
-		return "table macro"
+type macroRow struct {
+	name, kind, body  string
+	parameters, types []string
+}
+
+func readMacros(ctx context.Context, conn Querier, database, schema string, sources *macrostate.State) ([]Macro, error) {
+	rows, err := conn.QueryContext(ctx,
+		"SELECT function_name, function_type, parameters, parameter_types, macro_definition FROM duckdb_functions() "+
+			"WHERE database_name = $1 AND schema_name = $2 AND NOT internal ORDER BY function_name, function_type, parameters::VARCHAR, parameter_types::VARCHAR",
+		database, schema)
+	if err != nil {
+		return nil, err
 	}
-	return "function"
+	defer func() { _ = rows.Close() }()
+	var inventory []macroRow
+	for rows.Next() {
+		var name, kind string
+		var parameters, types any
+		var body sql.NullString
+		if err := rows.Scan(&name, &kind, &parameters, &types, &body); err != nil {
+			return nil, err
+		}
+		names, err := stringList(parameters)
+		if err != nil {
+			return nil, err
+		}
+		parameterTypes, err := nullableStringList(types)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) != len(parameterTypes) {
+			return nil, unsupported("macro %q.%q has an unreadable parameter signature", schema, name)
+		}
+		inventory = append(inventory, macroRow{name: name, kind: kind, parameters: names, types: parameterTypes, body: text(body)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var result []Macro
+	for i, row := range inventory {
+		if row.kind == "table_macro" {
+			return nil, unsupported("schema %q holds table macro %q, which the provider does not read", schema, row.name)
+		}
+		if row.kind != "macro" {
+			return nil, unsupported("schema %q holds function %q, which the provider does not read", schema, row.name)
+		}
+		if i > 0 && strings.EqualFold(inventory[i-1].name, row.name) || i+1 < len(inventory) && strings.EqualFold(inventory[i+1].name, row.name) {
+			return nil, unsupported("schema %q holds overloaded macro %q, which the provider does not read", schema, row.name)
+		}
+		if row.body == "" {
+			return nil, unsupported("macro %q.%q has no readable scalar body", schema, row.name)
+		}
+		macro, err := captureMacro(schema, row, sources)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, macro)
+	}
+	return result, nil
+}
+
+func captureMacro(schema string, row macroRow, sources *macrostate.State) (Macro, error) {
+	if sources == nil {
+		return Macro{}, unsupported("macro %q.%q has no captured source for its parameter defaults", schema, row.name)
+	}
+	source, found := sources.Lookup(schema, row.name)
+	if !found {
+		return Macro{}, unsupported("macro %q.%q has no captured source for its parameter defaults", schema, row.name)
+	}
+	macro := Macro{Name: row.name, Body: row.body, Parameters: make([]MacroParameter, len(row.parameters))}
+	remaining := len(source.Defaults)
+	defaulted := false
+	for i, name := range row.parameters {
+		parameter := MacroParameter{Name: name, Type: row.types[i]}
+		if value, ok := source.Defaults[foldASCII(name)]; ok {
+			parameter.Default = new(value)
+			remaining--
+			defaulted = true
+		} else if defaulted {
+			return Macro{}, unsupported("macro %q.%q has a required parameter after a defaulted parameter", schema, row.name)
+		}
+		macro.Parameters[i] = parameter
+	}
+	if remaining != 0 {
+		return Macro{}, unsupported("macro %q.%q has parameter defaults that do not match its catalog signature", schema, row.name)
+	}
+	return macro, nil
 }
 
 // queryRow scans the single row of a query into targets, or returns
@@ -263,6 +361,38 @@ func stringList(value any) ([]string, error) {
 		result = append(result, text)
 	}
 	return result, nil
+}
+
+func nullableStringList(value any) ([]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Errorf("a list column scanned as %T", value)
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			result = append(result, "")
+			continue
+		}
+		text, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("a list element scanned as %T", item)
+		}
+		result = append(result, text)
+	}
+	return result, nil
+}
+
+func foldASCII(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, value)
 }
 
 // text is the value of a nullable VARCHAR, with NULL read as the empty

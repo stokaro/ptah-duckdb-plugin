@@ -9,6 +9,8 @@ import (
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 	"ptah.run/provider-sdk/provider"
 	providerruntime "ptah.run/provider-sdk/runtime"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 )
 
 // transactionLimit bounds the handles one session keeps. A finished handle
@@ -29,6 +31,9 @@ type transaction struct {
 	failed bool
 	// reason says why a commit ended in another outcome.
 	reason string
+	// macroChanges are applied to the instance's source inventory only after
+	// the database transaction commits.
+	macroChanges []macrostate.Change
 }
 
 // BeginTransaction opens the transaction a caller-chosen handle names.
@@ -137,6 +142,7 @@ func (s *session) finish(record *transaction, action protocol.FinishTransactionR
 			record.outcome, record.reason = protocol.TransactionResult_ROLLED_BACK, "DuckDB refused the commit, and nothing of the transaction committed"
 		} else {
 			record.outcome = protocol.TransactionResult_COMMITTED
+			s.handle.Macros().Apply(record.macroChanges)
 		}
 	}
 	if record.outcome != protocol.TransactionResult_COMMITTED {

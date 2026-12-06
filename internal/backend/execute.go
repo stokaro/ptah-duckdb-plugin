@@ -13,6 +13,7 @@ import (
 	providerruntime "ptah.run/provider-sdk/runtime"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 )
 
 // Execute runs the units of one request in order and reports how many of them
@@ -48,6 +49,13 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 		if err := ctx.Err(); err != nil {
 			return stoppedAt(applied, fmt.Sprintf("the call ended before unit %d of %d ran", applied+1, len(units))), nil
 		}
+		changes, err := macroChanges(ctx, run, statement.sql)
+		if err != nil {
+			if record != nil {
+				record.failed = true
+			}
+			return stoppedAt(applied, fmt.Sprintf("the provider could not preserve macro metadata for unit %d of %d", applied+1, len(units))), nil
+		}
 		if err := statement.apply(ctx, run, record, current.database); err != nil {
 			if record != nil {
 				record.failed = true
@@ -57,6 +65,11 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 					Diagnostic: &protocol.ProviderDiagnostic{Reason: fmt.Sprintf("the call ended while unit %d of %d was running", applied+1, len(units))}}, nil
 			}
 			return stoppedAt(applied, fmt.Sprintf("DuckDB refused unit %d of %d with %s", applied+1, len(units), refusalKind(err))), nil
+		}
+		if record != nil {
+			record.macroChanges = append(record.macroChanges, changes...)
+		} else {
+			current.handle.Macros().Apply(changes)
 		}
 		applied++
 	}
@@ -101,6 +114,7 @@ func (p *Provider) requireFTSTransaction(ctx context.Context, transaction string
 
 type sqlExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func (stmt executionStatement) apply(ctx context.Context, run sqlExecutor, record *transaction, database string) error {
@@ -109,6 +123,20 @@ func (stmt executionStatement) apply(ctx context.Context, run sqlExecutor, recor
 	}
 	_, err := run.ExecContext(ctx, stmt.sql)
 	return err
+}
+
+func macroChanges(ctx context.Context, run interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, statement string) ([]macrostate.Change, error) {
+	changes, err := macrostate.Changes(statement, "main")
+	if err != nil || len(changes) == 0 {
+		return changes, err
+	}
+	var schema string
+	if err := run.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+		return nil, err
+	}
+	return macrostate.Changes(statement, schema)
 }
 
 // stoppedAt reports a batch that ran applied units and then stopped before

@@ -8,6 +8,7 @@ import (
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 	providerruntime "ptah.run/provider-sdk/runtime"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableop"
 )
 
@@ -19,10 +20,16 @@ func (*Provider) NormalizeValues(ctx context.Context, request *protocol.Normaliz
 		if err := ctx.Err(); err != nil {
 			return nil, status.FromContextError(err).Err()
 		}
-		if input.GetValue().GetKind() != tableop.Kind {
-			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the provider normalizes its table operations only")
+		var normalized *protocol.NormalizedValue
+		var err error
+		switch input.GetValue().GetKind() {
+		case tableop.Kind:
+			normalized, err = tableop.Normalize(input)
+		case macroobject.Kind, macroobject.ChangeKind, macroobject.OperationKind:
+			normalized, err = macroobject.Normalize(input)
+		default:
+			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the provider does not own this value model")
 		}
-		normalized, err := tableop.Normalize(input)
 		if err != nil {
 			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
 		}

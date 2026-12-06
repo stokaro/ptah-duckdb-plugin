@@ -14,6 +14,7 @@ import (
 	providerruntime "ptah.run/provider-sdk/runtime"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/commonobject"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableop"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/typeloss"
 )
@@ -84,9 +85,15 @@ func renderChange(change *protocol.Change) (string, error) {
 	}
 	native := change.GetNative()
 	if native == nil {
-		return "", errors.New("the provider renders the table operations it plans and changes of views, sequences, comments and schemas, and nothing else")
+		return "", errors.New("the provider renders the table and scalar-macro operations it plans and changes of views, sequences, comments and schemas, and nothing else")
 	}
 	owner := native.GetValue().GetValue().GetOwner()
+	if owner.GetKind() == macroobject.Kind {
+		if native.GetRole() != protocol.NativeOperation_STATEMENT || native.GetParent() != nil {
+			return "", errors.New("a standalone scalar-macro operation has no parent")
+		}
+		return macroobject.Statement(native.GetValue())
+	}
 	switch native.GetRole() {
 	case protocol.NativeOperation_STATEMENT:
 		if native.GetParent() != nil {

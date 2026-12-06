@@ -6,45 +6,52 @@ package instances
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/duckdb/duckdb-go/v2"
 	qt "github.com/frankban/quicktest"
 	"google.golang.org/grpc/codes"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
 
-func TestInitializeExtensions_LoadsOnlyTheArtifactsThenConfinesTheDatabase(t *testing.T) {
+func TestInitializeDatabase_LoadsArtifactsCapturesSchemaThenConfinesTheDatabase(t *testing.T) {
 	c := testcheck.New(t)
-	execer := &recordingExecer{}
-	err := initializeExtensions(c.Context(), execer, []extensionpolicy.Artifact{
+	connection := &recordingConnection{}
+	err := initializeDatabase(c.Context(), connection, []extensionpolicy.Artifact{
 		{Name: extensionpolicy.FTS, Path: "/trusted/it's-fts.duckdb_extension"},
 		{Name: extensionpolicy.VSS, Path: "/trusted/vss.duckdb_extension"},
-	})
+	}, &macrostate.State{})
 	c.Assert(err, qt.IsNil)
-	c.Assert(execer.statements, qt.DeepEquals, []string{
+	c.Assert(connection.queries, qt.DeepEquals, []string{
+		"SELECT count(*) FROM duckdb_functions() WHERE database_name = current_database() AND NOT internal AND function_type IN ('macro', 'table_macro')",
+	})
+	c.Assert(connection.statements, qt.DeepEquals, []string{
 		"LOAD '/trusted/it''s-fts.duckdb_extension'",
 		"LOAD '/trusted/vss.duckdb_extension'",
 		"SET enable_external_access=false",
 	})
 }
 
-func TestInitializeExtensions_ConfinesTheDatabaseAfterALoadFailure(t *testing.T) {
+func TestInitializeDatabase_ConfinesTheDatabaseAfterALoadFailure(t *testing.T) {
 	c := testcheck.New(t)
-	execer := &recordingExecer{failAt: 1}
-	err := initializeExtensions(c.Context(), execer, []extensionpolicy.Artifact{
+	connection := &recordingConnection{failAt: 1}
+	err := initializeDatabase(c.Context(), connection, []extensionpolicy.Artifact{
 		{Name: extensionpolicy.FTS, Path: "/trusted/fts.duckdb_extension"},
 		{Name: extensionpolicy.VSS, Path: "/trusted/vss.duckdb_extension"},
-	})
+	}, &macrostate.State{})
 	c.Assert(err, qt.ErrorMatches, `trusted DuckDB extension "fts" could not be loaded`)
-	c.Assert(execer.statements, qt.DeepEquals, []string{
+	c.Assert(connection.statements, qt.DeepEquals, []string{
 		"LOAD '/trusted/fts.duckdb_extension'",
 		"SET enable_external_access=false",
 	})
@@ -79,15 +86,70 @@ func TestRegistry_RefusesAnIncompatibleTrustedExtensionBeforeOpeningASession(t *
 	c.Assert(refusal.Reason, qt.Not(qt.Contains), path)
 }
 
-type recordingExecer struct {
+func TestRegistry_CapturesPersistentMacroDefaultsWithoutCopyingRows(t *testing.T) {
+	c := testcheck.New(t)
+	path := filepath.Join(c.TempDir(), "tenant.duckdb")
+	createMacroDatabase(c, path)
+	registry := NewRegistry(extensionpolicy.Policy{})
+	handle, err := registry.OpenFile(c.Context(), path, ReadWrite)
+	c.Assert(err, qt.IsNil)
+	c.Cleanup(func() { _ = handle.Close() })
+	source, found := handle.Macros().Lookup("analytics", "score")
+	c.Assert(found, qt.IsTrue)
+	c.Assert(source.Defaults, qt.DeepEquals, map[string]string{"weight": "2"})
+	c.Assert(source.SQL, qt.Matches, `CREATE MACRO analytics\.score .*weight := 2.*`)
+	var rows int
+	c.Assert(handle.Conn().QueryRowContext(c.Context(), "SELECT count(*) FROM analytics.events").Scan(&rows), qt.IsNil)
+	c.Assert(rows, qt.Equals, 2)
+}
+
+func createMacroDatabase(c *qt.C, path string) {
+	c.Helper()
+	connector, err := duckdb.NewConnector(path, nil)
+	c.Assert(err, qt.IsNil)
+	database := sql.OpenDB(connector)
+	_, err = database.ExecContext(c.Context(), `
+CREATE SCHEMA analytics;
+CREATE TABLE analytics.events(id INTEGER);
+INSERT INTO analytics.events VALUES (1), (2);
+CREATE MACRO analytics.score(value, weight := 2) AS value * weight;
+`)
+	c.Assert(err, qt.IsNil)
+	c.Assert(database.Close(), qt.IsNil)
+}
+
+type recordingConnection struct {
 	statements []string
+	queries    []string
 	failAt     int
 }
 
-func (e *recordingExecer) ExecContext(_ context.Context, statement string, _ []driver.NamedValue) (driver.Result, error) {
+func (e *recordingConnection) ExecContext(_ context.Context, statement string, _ []driver.NamedValue) (driver.Result, error) {
 	e.statements = append(e.statements, statement)
 	if e.failAt == len(e.statements) {
 		return nil, errors.New("refused")
 	}
 	return driver.RowsAffected(0), nil
+}
+
+func (e *recordingConnection) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	e.queries = append(e.queries, query)
+	return &singleRow{values: []driver.Value{int64(0)}}, nil
+}
+
+type singleRow struct {
+	read   bool
+	values []driver.Value
+}
+
+func (*singleRow) Columns() []string { return []string{"count"} }
+func (*singleRow) Close() error      { return nil }
+
+func (r *singleRow) Next(values []driver.Value) error {
+	if r.read {
+		return io.EOF
+	}
+	r.read = true
+	copy(values, r.values)
+	return nil
 }
