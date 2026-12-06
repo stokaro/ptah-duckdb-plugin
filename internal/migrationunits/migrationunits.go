@@ -23,6 +23,7 @@ import (
 
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/sqltext"
 )
 
@@ -34,10 +35,19 @@ const (
 	TransactionControlReason = "the statement controls a transaction, and the host decides where each transaction of a migration begins and ends; remove it"
 	// SettingReason refuses a statement that changes a session setting.
 	SettingReason = "the statement changes a setting, which would not reach the statements after it; remove it"
+	// FTSReason refuses a lifecycle pragma whose options cannot establish ownership.
+	FTSReason = "the provider cannot manage the FTS index from this pragma; use a literal source and state every supported option without overwrite"
+	// FTSTrustReason refuses an FTS lifecycle statement without its approved runtime.
+	FTSTrustReason = "this migration needs the configured trusted DuckDB FTS extension"
 	// LexingReason refuses a body the provider cannot read into statements.
 	LexingReason = "the provider cannot read the body into statements: it holds an unclosed quote or comment, an empty statement, " +
 		"or a character outside DuckDB's SQL"
 )
+
+// Extensions are the trusted runtimes available to a migration.
+type Extensions struct {
+	FTS bool
+}
 
 // controlWords start a statement that controls a transaction: BEGIN, START
 // TRANSACTION, COMMIT, END, ROLLBACK and ABORT.
@@ -58,7 +68,7 @@ var changeWords = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY", "NEXTV
 
 // Split returns the units body runs as, in order, or the refusal of the whole
 // body. A body with no statement has neither.
-func Split(body string) ([]*protocol.MigrationUnit, *protocol.SplitRefusal) {
+func Split(body string, extensions Extensions) ([]*protocol.MigrationUnit, *protocol.SplitRefusal) {
 	if strings.TrimSpace(body) == "" {
 		return nil, nil
 	}
@@ -68,10 +78,16 @@ func Split(body string) ([]*protocol.MigrationUnit, *protocol.SplitRefusal) {
 	}
 	units := make([]*protocol.MigrationUnit, 0, len(statements))
 	for _, statement := range statements {
+		fts, err := ftsstate.ParseMigrationStatement(body, statement)
+		if err != nil {
+			return nil, refused(statement.Start, statement.End, FTSReason)
+		}
 		switch head := statement.Words[0]; {
 		case slices.Contains(controlWords, head):
 			return nil, refused(statement.Start, statement.End, TransactionControlReason)
-		case slices.Contains(settingWords, head):
+		case fts != nil && !extensions.FTS:
+			return nil, refused(statement.Start, statement.End, FTSTrustReason)
+		case fts == nil && slices.Contains(settingWords, head):
 			return nil, refused(statement.Start, statement.End, SettingReason)
 		}
 		source := body[statement.Start:statement.End]

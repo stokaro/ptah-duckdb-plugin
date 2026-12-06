@@ -36,7 +36,7 @@ func TestSplit_HappyPath(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testcheck.New(t)
-			units, refusal := migrationunits.Split(tc.body)
+			units, refusal := migrationunits.Split(tc.body, migrationunits.Extensions{})
 			c.Assert(refusal, qt.IsNil)
 			var got []unit
 			for _, split := range units {
@@ -50,7 +50,7 @@ func TestSplit_HappyPath(t *testing.T) {
 
 func TestSplit_AnEmptyBody(t *testing.T) {
 	c := testcheck.New(t)
-	units, refusal := migrationunits.Split(" \n")
+	units, refusal := migrationunits.Split(" \n", migrationunits.Extensions{})
 	c.Assert(units, qt.IsNil)
 	c.Assert(refusal, qt.IsNil)
 }
@@ -73,7 +73,7 @@ func TestSplit_FailurePath(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testcheck.New(t)
-			units, refusal := migrationunits.Split(tc.body)
+			units, refusal := migrationunits.Split(tc.body, migrationunits.Extensions{})
 			c.Assert(units, qt.IsNil)
 			c.Assert([]uint32{refusal.GetStart(), refusal.GetEnd()}, qt.DeepEquals, []uint32{tc.start, tc.end})
 			c.Assert(refusal.GetReason(), qt.Equals, tc.reason)

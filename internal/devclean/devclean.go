@@ -19,7 +19,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ddl"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ownedtable"
 )
 
@@ -34,6 +36,7 @@ const (
 	KindMacro      = "macro"
 	KindTableMacro = "table macro"
 	KindType       = "type"
+	KindFTS        = "fts index"
 )
 
 // DefaultSchema is the schema DuckDB drops no part of but its objects.
@@ -57,21 +60,36 @@ type Inventory struct {
 type Step struct {
 	Statement string
 	Object    Object
+	fts       *ftsstate.Definition
+}
+
+// Apply removes the step's object in the cleanup transaction.
+func (s Step) Apply(ctx context.Context, tx *sql.Tx, database string) error {
+	if s.fts != nil {
+		return (ftsstate.Operation{Before: s.fts}).Apply(ctx, tx, database)
+	}
+	_, err := tx.ExecContext(ctx, s.Statement)
+	return err
 }
 
 // Read lists the objects of the schemas in scope, every schema of the
 // database when scope is empty. A schema is named without regard to ASCII
 // case, as DuckDB names one.
-func Read(ctx context.Context, q ownedtable.Querier, scope []string) (Inventory, error) {
-	schemas, err := names(ctx, q, "SELECT schema_name FROM duckdb_schemas() WHERE database_name = current_database() ORDER BY schema_name")
+func Read(ctx context.Context, q ownedtable.Querier, database string, scope []string) (Inventory, error) {
+	schemas, err := catalog.Schemas(ctx, q, database)
 	if err != nil {
 		return Inventory{}, err
 	}
-	var inventory Inventory
-	for _, schema := range schemas {
-		if len(scope) > 0 && !slices.ContainsFunc(scope, func(selector string) bool { return strings.EqualFold(selector, schema) }) {
-			continue
-		}
+	if len(scope) > 0 {
+		schemas = slices.DeleteFunc(schemas, func(schema string) bool {
+			return !slices.ContainsFunc(scope, func(selector string) bool { return strings.EqualFold(selector, schema) })
+		})
+	}
+	inventory, ordinary, err := prepareFTSCleanup(ctx, q, database, schemas)
+	if err != nil {
+		return Inventory{}, err
+	}
+	for _, schema := range ordinary {
 		objects, err := contents(ctx, q, schema)
 		if err != nil {
 			return Inventory{}, err
@@ -94,6 +112,24 @@ func Read(ctx context.Context, q ownedtable.Querier, scope []string) (Inventory,
 		}
 	}
 	return inventory, nil
+}
+
+func prepareFTSCleanup(ctx context.Context, q ftsstate.Queryer, database string, scope []string) (Inventory, []string, error) {
+	indexes, err := catalog.ReadFTSOwnership(ctx, q, database, scope)
+	if err != nil {
+		return Inventory{}, nil, err
+	}
+	var inventory Inventory
+	generated := make(map[string]bool)
+	for _, index := range indexes {
+		definition := index.Definition
+		generated[definition.GeneratedSchema()] = true
+		object := Object{Kind: KindFTS, Schema: definition.Schema, Name: definition.Table}
+		inventory.Objects = append(inventory.Objects, object)
+		inventory.Steps = append(inventory.Steps, Step{Object: object, fts: &definition})
+	}
+	ordinary := slices.DeleteFunc(scope, func(schema string) bool { return generated[schema] })
+	return inventory, ordinary, nil
 }
 
 // contents lists the objects of one schema by kind, in the order a cleanup of
