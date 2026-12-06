@@ -98,8 +98,8 @@ func (s *session) devReference(object devclean.Object) *protocol.Reference {
 // (see devclean.Replay). The scope a host grants changes nothing: DuckDB's
 // database is one file or one in-memory database, and every refused effect
 // reaches beyond it, or into the session the replay keeps using.
-func (*Provider) GuardReplay(ctx context.Context, request *protocol.GuardReplayRequest) (*protocol.GuardedReplay, error) {
-	description := provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx))
+func (p *Provider) GuardReplay(ctx context.Context, request *protocol.GuardReplayRequest) (*protocol.GuardedReplay, error) {
+	description := p.negotiatedDescription(ctx)
 	if err := provider.ValidateGuardReplayRequest(description, request); err != nil {
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the replay guard request is not one the provider can answer")
 	}

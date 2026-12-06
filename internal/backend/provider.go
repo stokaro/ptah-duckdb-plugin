@@ -39,6 +39,7 @@ import (
 	"ptah.run/provider-sdk/provider"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/buildversion"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/scratch"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableop"
@@ -68,6 +69,15 @@ const semanticIdentity = "duckdb-1"
 // so keep the wire name local until the next SDK release carries the constant.
 const sequenceStartIsNextValueFeature = "schema.sequence-start-is-next-value"
 
+// The extension features bind the process-wide policy into the negotiated
+// provider contract. A saved plan prepared with one enabled therefore refuses
+// a provider process whose manifest does not authorize the same extension.
+const (
+	ftsExtensionFeature          = "duckdb.extension.fts"
+	vssExtensionFeature          = "duckdb.extension.vss"
+	extensionPolicyFeaturePrefix = "duckdb.extension-policy.sha256-"
+)
+
 // minimumContract is the oldest minor of contract 26 a host must speak to
 // start the provider. Contract 26 resets the compatible-addition counter, so
 // its first host is 26.0. The provider still requires table ownership and the
@@ -77,9 +87,10 @@ const minimumContract = 0
 // Provider serves the duckdb engine. The zero value is ready to use, and one
 // value serves every session of the process.
 type Provider struct {
-	mu        sync.Mutex
-	sessions  map[string]*session
-	instances instances.Registry
+	mu          sync.Mutex
+	sessions    map[string]*session
+	instances   instances.Registry
+	description *protocol.Description
 	// scratch answers how DuckDB holds what a declaration writes; see the
 	// scratch package.
 	scratch scratch.Engine
@@ -114,12 +125,20 @@ type session struct {
 	readers map[string]*reader
 }
 
-// New returns a provider with no open session.
-func New() *Provider { return &Provider{} }
+// New returns a provider with no open session and no trusted loadable
+// extensions. It preserves the deny-by-default behavior of earlier releases.
+func New() *Provider { return NewWithExtensionPolicy(extensionpolicy.Policy{}) }
+
+// NewWithExtensionPolicy returns a provider whose every database connection,
+// including scratch and dev databases, uses policy.
+func NewWithExtensionPolicy(policy extensionpolicy.Policy) *Provider {
+	return &Provider{instances: instances.NewRegistry(policy), scratch: scratch.New(policy),
+		description: DescriptionWithExtensionPolicy(policy)}
+}
 
 // providerFeatures are the services and behaviors the provider offers.
-func providerFeatures() []string {
-	return []string{
+func providerFeatures(policy extensionpolicy.Policy) []string {
+	features := []string{
 		// DuckDB is embedded in the application, so a server patch scan does not apply.
 		"security.vulnerability-scan-not-applicable",
 		provider.InspectFeature,
@@ -196,24 +215,43 @@ func providerFeatures() []string {
 		// evidence; see identity.go.
 		provider.LinkedReleaseLinesFeature,
 	}
+	if policy.Enabled(extensionpolicy.FTS) {
+		features = append(features, ftsExtensionFeature)
+	}
+	if policy.Enabled(extensionpolicy.VSS) {
+		features = append(features, vssExtensionFeature)
+	}
+	if identity := policy.Identity(); identity != "" {
+		features = append(features, extensionPolicyFeaturePrefix+identity)
+	}
+	return features
 }
 
 // Description declares the provider and the duckdb engine.
 func Description() *protocol.Description {
+	return DescriptionWithExtensionPolicy(extensionpolicy.Policy{})
+}
+
+// DescriptionWithExtensionPolicy binds the explicitly trusted extensions into
+// the provider and engine feature sets. No artifact path or individual
+// checksum crosses the protocol boundary; one aggregate identity binds the
+// exact policy without exposing its deployment paths.
+func DescriptionWithExtensionPolicy(policy extensionpolicy.Policy) *protocol.Description {
+	features := providerFeatures(policy)
 	return &protocol.Description{
 		Revision:         provider.Revision,
 		MinContract:      &protocol.ContractVersion{Major: provider.Revision, Minor: minimumContract},
 		ProviderId:       ProviderID,
 		Version:          buildversion.Version(),
 		SemanticIdentity: semanticIdentity,
-		Features:         providerFeatures(),
+		Features:         features,
 		Engines: []*protocol.Engine{{
 			Id:            engineID,
 			Aliases:       aliases(),
 			DefaultSchema: defaultSchema,
 			Identifiers:   identifierRules(),
 			ReleaseLines:  releaseLines(),
-			Features:      providerFeatures(),
+			Features:      append([]string(nil), features...),
 			CommonObjects: &protocol.CommonObjectSupport{Kinds: commonObjectKinds()},
 			ValueModels:   []*protocol.ValueModel{tableop.Model()},
 			// DuckDB's type lists an enum column's values: ENUM('a', 'b').
@@ -229,6 +267,14 @@ func Description() *protocol.Description {
 // two-way features the host did not list are left out, as the SDK leaves them
 // out of the description the host reads. A session reports it, so the host
 // can check it against that description.
-func negotiatedFeatures(ctx context.Context) []string {
-	return provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx)).GetEngines()[0].GetFeatures()
+func (p *Provider) negotiatedDescription(ctx context.Context) *protocol.Description {
+	description := p.description
+	if description == nil {
+		description = Description()
+	}
+	return provider.NegotiatedDescription(description, provider.HostFeatures(ctx))
+}
+
+func (p *Provider) negotiatedFeatures(ctx context.Context) []string {
+	return p.negotiatedDescription(ctx).GetEngines()[0].GetFeatures()
 }

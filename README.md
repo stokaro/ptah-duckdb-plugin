@@ -433,9 +433,9 @@ transaction or prepared statement, `ATTACH`, an extension, a secret, a file
 ## Extensions and file access
 
 A Ptah provider plugin and a DuckDB extension are different things. Building
-this provider is not consent to download DuckDB extensions later, so every
-database opens with these settings, which no address and no statement can
-loosen (`SET enable_external_access = true` answers that external access
+this provider is not consent to download DuckDB extensions later. By default,
+every database opens with these settings, which no address and no statement
+can loosen (`SET enable_external_access = true` answers that external access
 cannot be enabled while the database is running):
 
 | Setting | Value | Effect |
@@ -456,8 +456,46 @@ The extensions linked into the binary keep working: `autocomplete`,
 lists them with external access on. Under the policy, `duckdb_extensions()`
 itself is refused, because it reads the extension directory.
 
-Allowing more, an explicit opt-in to external access or to a named extension
-with its trust policy, is not implemented yet.
+### Trust FTS or VSS explicitly
+
+The provider can load the official `fts` and `vss` extensions from local
+artifacts. It never installs or downloads them. Use an explicit
+[`providers.json` manifest](https://docs.ptah.run/edge/extend/executable-providers/#select-the-executable),
+because the installation selected from Ptah's user store carries no custom
+process environment. List each artifact by its absolute path and SHA-256:
+
+```json
+{
+  "format_version": 2,
+  "providers": [
+    {
+      "executable": "/absolute/path/to/ptah-plugin-duckdb",
+      "sha256": "<provider-sha256>",
+      "provider_id": "github.com/stokaro/ptah-duckdb-plugin",
+      "engines": [{"id": "duckdb", "aliases": []}],
+      "environment": [
+        "PTAH_DUCKDB_TRUSTED_EXTENSIONS=[{\"name\":\"fts\",\"path\":\"/absolute/path/to/fts.duckdb_extension\",\"sha256\":\"<fts-sha256>\"},{\"name\":\"vss\",\"path\":\"/absolute/path/to/vss.duckdb_extension\",\"sha256\":\"<vss-sha256>\"}]"
+      ]
+    }
+  ]
+}
+```
+
+The files must be unpacked `.duckdb_extension` artifacts for DuckDB 2.0.0
+and the provider's operating system and architecture. DuckDB still refuses an
+unsigned artifact. The provider verifies the checksum before startup and
+again before each database instance, loads only the named local artifacts,
+then disables external access before it exposes a session. A missing, changed
+or incompatible artifact stops the database open before any schema statement
+runs.
+
+One policy applies to live, scratch and provisioned dev databases. The
+negotiated feature set includes `duckdb.extension.fts` or
+`duckdb.extension.vss` and a digest of the exact authorized bytes. A saved
+plan prepared with one extension policy is therefore not accepted under
+another. Arbitrary extension names, artifact paths in SQL, extension
+repositories, `INSTALL`, and an opt-in to general file or network access
+remain refused.
 
 ## Capability inventory
 
@@ -470,7 +508,7 @@ provider yet, or unavailable on the embedded DuckDB, with its evidence.
 | In-memory databases for the process's lifetime | Supported | `TestOpenMemory_LivesForTheProcess`, `TestOpen_InMemorySession` |
 | Relative paths against the host's working directory | Supported | `TestProviderResolvesARelativePathAgainstTheHostsDirectory` |
 | Lock conflicts with another provider process or program | Reported by name | `TestProvidersCompeteForAFile`, `TestProvidersShareAReadOnlyFile`, `TestProviderReportsAnExternalWriter` |
-| Extension and file access policy | Enforced | `TestSettings_HoldOnEveryFile`, `TestPolicy_RefusesExternalAccess` |
+| Extension and file access policy | Enforced; FTS and VSS accept explicit checksum-bound local artifacts | `TestSettings_HoldOnEveryFile`, `TestPolicy_RefusesExternalAccess`, `TestTrustedExtensions_LoadConfiguredArtifacts`, `TestProviderLoadsTrustedExtensions` |
 | `transactional_ddl`, `ddl_inside_transaction` | True | `TestSessionCapabilities_MatchTheEngine` |
 | Identifier rules: ASCII case folding, schema-wide index names | Measured | `TestIdentifierRules_MatchTheEngine` |
 | Inspection of every schema: schemas as namespaces, tables, columns with native and nested types, defaults, generated columns, primary keys, `UNIQUE`, `CHECK`, `FOREIGN KEY`, indexes, views, sequences, comments | Supported | `TestRead_RichSchema`, `TestRead_TypeInventory`, `TestInspect_RichSchema`, `TestProviderInspectsADatabaseFile` |

@@ -1,14 +1,23 @@
 package backend
 
-import "ptah.run/provider-sdk/runtime"
+import (
+	"ptah.run/provider-sdk/runtime"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
+)
 
 // Server joins the description with the services that implement it. Each
 // service the description offers has an implementation, and runtime.Serve
 // refuses a server where the two differ.
 func Server() runtime.Server {
-	duckdb := New()
+	return ServerWithExtensionPolicy(extensionpolicy.Policy{})
+}
+
+// ServerWithExtensionPolicy returns the provider server under policy.
+func ServerWithExtensionPolicy(policy extensionpolicy.Policy) runtime.Server {
+	duckdb := NewWithExtensionPolicy(policy)
 	return runtime.Server{
-		Description:     Description(),
+		Description:     DescriptionWithExtensionPolicy(policy),
 		Sessions:        duckdb,
 		Inspector:       duckdb,
 		Renderer:        duckdb,

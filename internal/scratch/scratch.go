@@ -23,10 +23,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/duckdb/duckdb-go/v2"
-
 	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ddl"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 )
 
@@ -37,30 +36,35 @@ var ErrRefused = errors.New("DuckDB refuses the declaration")
 // Engine runs scratch work. The zero value is ready to use; it opens its
 // database on first use.
 type Engine struct {
-	mu   sync.Mutex
-	db   *sql.DB
-	next int
+	mu       sync.Mutex
+	conn     *sql.Conn
+	handle   *instances.Handle
+	registry instances.Registry
+	next     int
+}
+
+// New returns a scratch engine under the same extension policy as live and
+// provisioned dev databases. The zero Engine trusts no loadable extension.
+func New(policy extensionpolicy.Policy) Engine {
+	return Engine{registry: instances.NewRegistry(policy)}
 }
 
 // database is the catalog name of an in-memory database.
 const database = "memory"
 
 // open returns the scratch database. The caller holds mu.
-func (e *Engine) open() (*sql.DB, error) {
-	if e.db != nil {
-		return e.db, nil
+func (e *Engine) open() (*sql.Conn, error) {
+	if e.conn != nil {
+		return e.conn, nil
 	}
-	dsn, err := instances.DSN(":memory:", instances.ReadWrite)
+	handle, err := e.registry.OpenMemory(context.Background(), "scratch")
 	if err != nil {
 		return nil, err
 	}
-	connector, err := duckdb.NewConnector(dsn, nil)
-	if err != nil {
-		return nil, err
-	}
-	e.db = sql.OpenDB(connector)
-	e.db.SetMaxOpenConns(1)
-	return e.db, nil
+	// The scratch mutex serializes this one connection. The handle deliberately
+	// stays open for the process lifetime, as the old connector did.
+	e.handle, e.conn = handle, handle.Conn()
+	return e.conn, nil
 }
 
 // Table creates the table create writes in a fresh schema and returns it as
@@ -121,12 +125,7 @@ func (e *Engine) Table(ctx context.Context, sequences [][]string, create func(sc
 		}
 		return catalog.Table{}, ErrRefused
 	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return catalog.Table{}, err
-	}
-	defer func() { _ = conn.Close() }()
-	read, err := catalog.Read(ctx, conn, database, schema)
+	read, err := catalog.Read(ctx, db, database, schema)
 	if err != nil {
 		return catalog.Table{}, err
 	}
