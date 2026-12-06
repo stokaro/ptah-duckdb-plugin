@@ -23,7 +23,7 @@ import (
 // busy, and a second process must fail to open the database at all.
 //
 // The provider's only planning service owns the engine's tables, so under a
-// host that lists no two-way feature, and under a contract 25.0 host, the
+// host that lists no two-way feature, and under a contract 26.0 host, the
 // negotiated description has no planning service and the SDK refuses that
 // host. The suite counts that refusal as the answer negotiation asks for, as
 // it does for a host that leaves out one feature, so every check passes.
@@ -39,7 +39,7 @@ func TestConformance(t *testing.T) {
 	c.Assert(failures(report), qt.DeepEquals, make(map[string]string))
 	statuses := checkStatuses(report)
 	for _, id := range []string{
-		"description.valid", "handshake.contract-25.0-host", "negotiation.description", "live.open", "live.inspect", "live.locks",
+		"description.valid", "handshake.contract-26.0-host", "negotiation.description", "live.open", "live.inspect", "live.locks",
 		"live.transactions",
 	} {
 		c.Assert(statuses[id], qt.Equals, conformance.Passed, qt.Commentf("check %s", id))

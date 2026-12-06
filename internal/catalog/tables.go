@@ -292,8 +292,9 @@ func refuseViewColumnComments(ctx context.Context, conn Querier, database, schem
 	return rows.Err()
 }
 
-// readSequences reads the sequences of a schema, sorted by name. The start
-// is the value the sequence was created with, not its position.
+// readSequences reads the sequences of a schema, sorted by name. DuckDB's
+// start_value is the next counter value after the sequence has been used, not
+// necessarily the START value it was created with.
 func readSequences(ctx context.Context, conn Querier, database, schema string) ([]Sequence, error) {
 	rows, err := conn.QueryContext(ctx,
 		"SELECT sequence_name, comment, start_value, increment_by, min_value, max_value, cycle FROM duckdb_sequences() "+

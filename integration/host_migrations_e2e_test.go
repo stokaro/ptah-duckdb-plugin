@@ -74,8 +74,8 @@ func TestHostLintsAMigrationDirectory(t *testing.T) {
 
 	output, err := hostCommand(c, "migrations", "lint", "--dir", dir)
 	c.Assert(err, qt.ErrorMatches, "exit status [0-9]+")
-	c.Assert(output, qt.Contains, "1_drop.up.sql:1 [error] DS102: DROP COLUMN permanently deletes the column's data")
-	c.Assert(output, qt.Contains, "1_drop.up.sql:2 [error] DS101: DROP TABLE permanently deletes table users")
+	c.Assert(output, qt.Contains, "1_drop.up.sql:1 [error] destructive/drop-column: DROP COLUMN permanently deletes the column's data")
+	c.Assert(output, qt.Contains, "1_drop.up.sql:2 [error] destructive/drop-table: DROP TABLE permanently deletes table users")
 }
 
 // migrationDir writes a migration directory of two migrations: users with an

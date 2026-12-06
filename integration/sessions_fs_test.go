@@ -45,6 +45,7 @@ func TestOpen_FileSession(t *testing.T) {
 		provider.PrepareTablesFeature, provider.ProjectTableCreationsFeature, provider.PlanFeaturesFeature, provider.CheckEquivalenceFeature,
 		provider.LocksFeature, provider.TransactionsFeature, provider.HistoryFeature, provider.MetadataFeature, provider.DevDatabaseFeature,
 		provider.DevCleanupFeature, provider.ReplayGuardFeature, provider.NormalizeValuesFeature, provider.ViewQueryEquivalenceFeature,
+		"schema.sequence-start-is-next-value",
 	})
 
 	second := openSession(c, p, fileAddress(path))

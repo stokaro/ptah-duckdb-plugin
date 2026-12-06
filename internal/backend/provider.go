@@ -62,14 +62,17 @@ const defaultSchema = "main"
 // something else.
 const semanticIdentity = "duckdb-1"
 
-// minimumContract is the oldest contract a host must speak to start the
-// provider: 25.32, whose table ownership (planning.table-ownership) is the
-// provider's only claim on the engine's tables. A host of an earlier
-// contract would hand the provider no table to plan. 25.32 also states the
-// working directory a relative duckdb:// path resolves against (25.30). The
-// SDK the provider is built with speaks a later contract, whose additions
-// the provider uses only when the host lists them.
-const minimumContract = 32
+// sequenceStartIsNextValueFeature tells a host that DuckDB's catalog reports
+// the sequence counter's next value as start_value, not the START value used
+// to create it. The provider SDK names this one-way feature after Ptah 0.38,
+// so keep the wire name local until the next SDK release carries the constant.
+const sequenceStartIsNextValueFeature = "schema.sequence-start-is-next-value"
+
+// minimumContract is the oldest minor of contract 26 a host must speak to
+// start the provider. Contract 26 resets the compatible-addition counter, so
+// its first host is 26.0. The provider still requires table ownership and the
+// working-directory behavior through negotiated features.
+const minimumContract = 0
 
 // Provider serves the duckdb engine. The zero value is ready to use, and one
 // value serves every session of the process.
@@ -185,6 +188,7 @@ func providerFeatures() []string {
 		provider.CommonObjectsFeature,
 		provider.CommonNamespacesFeature,
 		provider.ViewQueryEquivalenceFeature,
+		sequenceStartIsNextValueFeature,
 		// A render names each column whose declared type states what DuckDB
 		// does not keep, such as a VARCHAR length; see typeloss.
 		provider.RenderOmissionsFeature,

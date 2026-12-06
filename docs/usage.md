@@ -48,9 +48,14 @@ executable links, version `2.0.0`. A Ptah that does not read linked release
 lines (`engine.linked-release-lines`) receives the line as best effort, with a
 reason that names the linked version.
 
-The provider needs a Ptah of provider contract 25.32 or later that lists
+The provider needs a Ptah of provider contract 26.0 or later that lists
 `planning.table-ownership`, the provider's only claim on DuckDB's tables. A
 Ptah that does not list it is refused when it starts the provider.
+
+The provider also reports that DuckDB reads a sequence's current counter as
+`start_value`. A Ptah that recognizes
+`schema.sequence-start-is-next-value` does not mistake an advanced sequence
+for a request to change its original `START` value.
 
 ## Install and select the provider
 
