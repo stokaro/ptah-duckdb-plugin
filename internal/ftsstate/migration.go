@@ -5,9 +5,14 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
+
+	"ptah.run/sqlsyntax/pgsyntax"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/sqltext"
 )
+
+const migrationMarker = "/* ptah:owned-fts */"
 
 // MigrationStatement is one FTS lifecycle statement that a migration can
 // execute together with its checkpoint.
@@ -16,11 +21,31 @@ type MigrationStatement struct {
 	schema, table string
 }
 
-// ParseMigrationStatement checks the two PRAGMAs that change owned FTS
-// indexes. It returns a nil statement for an unrelated SQL statement.
-func ParseMigrationStatement(statement sqltext.Statement) (*MigrationStatement, error) {
+// MigrationCreateSQL marks a create pragma so the migration runner records
+// the definition and the generated catalog in the same transaction.
+func (d Definition) MigrationCreateSQL() (string, error) {
+	statement, err := d.CreateSQL()
+	if err != nil {
+		return "", err
+	}
+	return migrationMarker + " " + statement, nil
+}
+
+// MigrationDropSQL marks a drop pragma so the migration runner verifies
+// ownership before removing the generated schema.
+func (d Definition) MigrationDropSQL() (string, error) {
+	statement, err := d.DropSQL()
+	if err != nil {
+		return "", err
+	}
+	return migrationMarker + " " + statement, nil
+}
+
+// ParseMigrationStatement checks a pragma that opts into managed FTS.
+// Unmarked statements keep their normal SQL behavior.
+func ParseMigrationStatement(text string, statement sqltext.Statement) (*MigrationStatement, error) {
 	words := statement.Words
-	if len(words) < 2 || words[0] != "PRAGMA" {
+	if !isMigrationStatement(text, statement) {
 		return nil, nil
 	}
 	switch words[1] {
@@ -39,25 +64,50 @@ func ParseMigrationStatement(statement sqltext.Statement) (*MigrationStatement, 
 			return nil, err
 		}
 		return &MigrationStatement{schema: schema, table: table}, nil
-	default:
-		return nil, nil
 	}
+	return nil, fmt.Errorf("a DuckDB FTS migration only supports creating or dropping an owned index")
+}
+
+func isMigrationStatement(text string, statement sqltext.Statement) bool {
+	words := statement.Words
+	if len(words) < 2 || words[0] != "PRAGMA" {
+		return false
+	}
+	source := text[statement.Start:statement.End]
+	tokens, err := pgsyntax.Scan(source, pgsyntax.Options{PlainContinuations: true})
+	if err != nil {
+		return false
+	}
+	for _, token := range tokens {
+		switch token.Kind {
+		case pgsyntax.BlockComment:
+			if token.Text(source) == migrationMarker {
+				return true
+			}
+		case pgsyntax.LineComment, pgsyntax.Whitespace:
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // MigrationStatementOf reads one complete FTS lifecycle statement as sent
-// back by the migration splitter. Batches that contain an FTS pragma are
+// back by the migration splitter. Batches that contain a marked FTS pragma are
 // refused so each change can be applied and recorded within one transaction.
 func MigrationStatementOf(text string) (*MigrationStatement, error) {
+	if !strings.Contains(text, migrationMarker) {
+		return nil, nil
+	}
 	statements, err := sqltext.Split(text)
 	if err != nil {
 		return nil, nil
 	}
 	if len(statements) == 1 {
-		return ParseMigrationStatement(statements[0])
+		return ParseMigrationStatement(text, statements[0])
 	}
 	if slices.ContainsFunc(statements, func(statement sqltext.Statement) bool {
-		words := statement.Words
-		return len(words) >= 2 && words[0] == "PRAGMA" && (words[1] == "CREATE_FTS_INDEX" || words[1] == "DROP_FTS_INDEX")
+		return isMigrationStatement(text, statement)
 	}) {
 		return nil, fmt.Errorf("a DuckDB FTS migration unit needs exactly one statement")
 	}

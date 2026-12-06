@@ -23,9 +23,9 @@ func TestHostAppliesAnOwnedFTSMigration(t *testing.T) {
 	path := filepath.Join(c.TempDir(), "host-search.duckdb")
 	definition := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
 		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
-	create, err := definition.CreateSQL()
+	create, err := definition.MigrationCreateSQL()
 	c.Assert(err, qt.IsNil)
-	drop, err := definition.DropSQL()
+	drop, err := definition.MigrationDropSQL()
 	c.Assert(err, qt.IsNil)
 	dir := writeFiles(c, map[string]string{
 		"1_search.up.sql": "CREATE TABLE chunk(id INTEGER PRIMARY KEY, body VARCHAR);\n" +
@@ -53,7 +53,7 @@ func TestFTSMigrationReplayKeepsOwnershipInScope(t *testing.T) {
 	session := openSession(c, p, fileAddress(path))
 	definition := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
 		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
-	create, err := definition.CreateSQL()
+	create, err := definition.MigrationCreateSQL()
 	c.Assert(err, qt.IsNil)
 	assertFTSMigrationGuards(c, p, create)
 
@@ -65,12 +65,12 @@ func TestFTSMigrationReplayKeepsOwnershipInScope(t *testing.T) {
 	`+create)
 	c.Assert(devObjects(c, p, session, "main"), qt.DeepEquals, []string{"fts index main.chunk", "table main.chunk"})
 
-	drop, err := definition.DropSQL()
+	drop, err := definition.MigrationDropSQL()
 	c.Assert(err, qt.IsNil)
 	assertFTSRollback(c, p, session, definition, drop)
 	after := definition
 	after.Stemmer = "none"
-	rebuild, err := after.CreateSQL()
+	rebuild, err := after.MigrationCreateSQL()
 	c.Assert(err, qt.IsNil)
 	runFTSMigration(c, p, session, "rebuild", "INSERT INTO chunk VALUES (3, 'red bicycle');"+drop+";"+rebuild)
 
@@ -84,7 +84,7 @@ func TestFTSMigrationReplayKeepsOwnershipInScope(t *testing.T) {
 func assertFTSRollback(c *qt.C, p *backend.Provider, session *protocol.Session, definition ftsstate.Definition, drop string) {
 	c.Helper()
 	definition.Fields = []string{"missing"}
-	recreate, err := definition.CreateSQL()
+	recreate, err := definition.MigrationCreateSQL()
 	c.Assert(err, qt.IsNil)
 	executed := executeFTSMigration(c, p, session, "failed-rebuild", drop+";"+recreate)
 	c.Assert(executed.GetOutcome(), qt.Equals, protocol.Execution_PARTIAL)

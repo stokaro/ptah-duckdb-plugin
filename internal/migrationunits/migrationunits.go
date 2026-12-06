@@ -78,7 +78,7 @@ func Split(body string, extensions Extensions) ([]*protocol.MigrationUnit, *prot
 	}
 	units := make([]*protocol.MigrationUnit, 0, len(statements))
 	for _, statement := range statements {
-		fts, err := ftsstate.ParseMigrationStatement(statement)
+		fts, err := ftsstate.ParseMigrationStatement(body, statement)
 		if err != nil {
 			return nil, refused(statement.Start, statement.End, FTSReason)
 		}
