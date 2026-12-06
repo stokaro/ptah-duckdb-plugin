@@ -231,8 +231,8 @@ tracking. To rebuild with that syntax, add `overwrite = true` as the last
 option to the marked create pragma.
 
 An application that creates its own index keeps control of its rebuilds.
-Ptah refuses declarative inspection of the affected source schema until it
-can verify the index's ownership. DuckDB's catalog leaves out the original
+Ptah refuses to inspect the source schema until it can verify the index's
+ownership. DuckDB's catalog leaves out the original
 identifier and stopword source, so Ptah does not infer a definition for these
 indexes. Prefix-only schemas remain ordinary schemas.
 
