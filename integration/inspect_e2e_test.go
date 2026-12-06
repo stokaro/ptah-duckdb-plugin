@@ -17,12 +17,16 @@ import (
 
 // startReader starts the provider for a host that lists features.
 func startReader(c *qt.C, features []string) *providerruntime.Client {
+	return startReaderWithEnvironment(c, features, nil)
+}
+
+func startReaderWithEnvironment(c *qt.C, features, environment []string) *providerruntime.Client {
 	c.Helper()
 	binary, digest := providerBinary(c)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	client, err := providerruntime.Start(ctx, providerruntime.Options{
-		Executable: binary, SHA256: digest, ProviderID: backend.ProviderID, HostFeatures: features, StartupTimeout: 60 * time.Second,
+		Executable: binary, SHA256: digest, ProviderID: backend.ProviderID, HostFeatures: features, Environment: environment, StartupTimeout: 60 * time.Second,
 	})
 	c.Assert(err, qt.IsNil)
 	c.Cleanup(client.Close)

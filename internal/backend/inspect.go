@@ -49,6 +49,12 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")
 	}
 	scope := selected(schemas, request.GetSchemas())
+	if err := catalog.CheckFTSOwnership(ctx, current.handle.Conn(), current.database, scope); err != nil {
+		if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
+			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
+		}
+		return nil, callFailed(ctx, "the provider could not read DuckDB FTS ownership")
+	}
 	if err := checkScope(scope, engine.GetFeatures()); err != nil {
 		return nil, err
 	}
