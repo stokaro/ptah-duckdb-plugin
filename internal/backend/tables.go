@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
+	"ptah.run/provider-sdk/provider"
 	providerruntime "ptah.run/provider-sdk/runtime"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableplan"
@@ -22,8 +23,17 @@ func (*Provider) PrepareTables(ctx context.Context, request *protocol.PrepareTab
 		if err := ctx.Err(); err != nil {
 			return nil, status.FromContextError(err).Err()
 		}
-		result.Tables = append(result.Tables, &protocol.PreparedTable{Subject: proto.CloneOf(table.GetSubject()), ColumnPrimaryKeysPrepared: true,
-			ColumnPrimaryKeys: tableplan.PrimaryKey(table.GetDesired())})
+		if reason := tableplan.HNSWChangeRefusal(table); reason != "" {
+			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition, reason)
+		}
+		prepared := &protocol.PreparedTable{Subject: proto.CloneOf(table.GetSubject()), ColumnPrimaryKeysPrepared: true,
+			ColumnPrimaryKeys: tableplan.PrimaryKey(table.GetDesired())}
+		if slices.Contains(request.GetTargetFeatures(), provider.IndexMethodsFeature) {
+			for _, index := range table.GetDesired().GetIndexes() {
+				prepared.Indexes = append(prepared.Indexes, &protocol.PreparedIndex{Name: index.GetName(), Method: tableplan.IndexMethod(index)})
+			}
+		}
+		result.Tables = append(result.Tables, prepared)
 	}
 	return result, nil
 }

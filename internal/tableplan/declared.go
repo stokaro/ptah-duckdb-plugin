@@ -317,7 +317,7 @@ func splitQualified(reference string) (schema, table string) {
 // IndexOperation is the operation that creates a declared index. Validate
 // has refused every index DuckDB cannot create as declared.
 func IndexOperation(declared *protocol.DeclaredIndex) tableop.Operation {
-	index := &tableop.Index{Name: declared.GetName(), Unique: declared.GetUnique()}
+	index := &tableop.Index{Name: declared.GetName(), Unique: declared.GetUnique(), Method: IndexMethod(declared), Options: declared.GetStorageParameters()}
 	if len(declared.GetParts()) > 0 {
 		for _, part := range declared.GetParts() {
 			index.Parts = append(index.Parts, tableop.IndexPart{Column: part.GetColumn(), Expression: strings.TrimSpace(part.GetExpression())})
@@ -328,4 +328,13 @@ func IndexOperation(declared *protocol.DeclaredIndex) tableop.Operation {
 		}
 	}
 	return tableop.Operation{Action: tableop.CreateIndex, Index: index}
+}
+
+// IndexMethod spells ART as the empty method DuckDB reports in the catalog.
+func IndexMethod(declared *protocol.DeclaredIndex) string {
+	method := strings.ToUpper(strings.TrimSpace(declared.GetType()))
+	if method == "ART" {
+		return ""
+	}
+	return method
 }

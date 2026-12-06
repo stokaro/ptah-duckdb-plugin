@@ -7,6 +7,8 @@ import (
 
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 	"ptah.run/provider-sdk/provider"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
 )
 
 // Problem is one declared object the provider cannot create on DuckDB, with
@@ -94,7 +96,12 @@ func tableReasons(table *protocol.DeclaredTable, features []string) []string {
 		reasons = append(reasons, constraintReasons(name, constraint, features)...)
 	}
 	for _, index := range table.GetIndexes() {
-		if reason := IndexRefusal(index); reason != "" {
+		vss := slices.Contains(features, "duckdb.extension.vss") && slices.Contains(features, provider.IndexMethodsFeature)
+		reason := indexRefusal(index, vss)
+		if reason == "" && IndexMethod(index) == "HNSW" {
+			reason = hnswColumnRefusal(table, index)
+		}
+		if reason != "" {
 			add("has index %q, which %s", index.GetName(), reason)
 		}
 	}
@@ -193,14 +200,19 @@ func ruleRefusal(onDelete, onUpdate string, deferrable bool, initially, match st
 // order and no NULLS placement, so a key that states either is refused rather
 // than dropped.
 func IndexRefusal(declared *protocol.DeclaredIndex) string {
+	return indexRefusal(declared, false)
+}
+
+func indexRefusal(declared *protocol.DeclaredIndex, vss bool) string {
+	hnsw := IndexMethod(declared) == "HNSW" && vss
 	switch {
 	case strings.TrimSpace(declared.GetCondition()) != "":
 		return "has a WHERE filter; DuckDB creates no partial index"
-	case strings.TrimSpace(declared.GetType()) != "" && !strings.EqualFold(strings.TrimSpace(declared.GetType()), "ART"):
+	case IndexMethod(declared) != "" && !hnsw:
 		return fmt.Sprintf("uses the method %q; the provider creates DuckDB's own ART index only", declared.GetType())
 	case strings.TrimSpace(declared.GetOperator()) != "":
 		return "names an operator class; a DuckDB index has none"
-	case len(declared.GetStorageParameters()) > 0:
+	case len(declared.GetStorageParameters()) > 0 && !hnsw:
 		return "sets storage parameters; a DuckDB index has none"
 	case len(declared.GetIncludeColumns()) > 0:
 		return "has INCLUDE columns; a DuckDB index has none"
@@ -211,7 +223,17 @@ func IndexRefusal(declared *protocol.DeclaredIndex) string {
 	case len(declared.GetParts()) == 0 && len(declared.GetFields()) == 0:
 		return "has no key"
 	}
-	for _, part := range declared.GetParts() {
+	if reason := indexPartRefusal(declared.GetParts()); reason != "" {
+		return reason
+	}
+	if hnsw {
+		return hnswSettingsRefusal(declared)
+	}
+	return ""
+}
+
+func indexPartRefusal(parts []*protocol.CapturedIndexPart) string {
+	for _, part := range parts {
 		switch {
 		case part.GetDescending() || strings.TrimSpace(part.GetNulls()) != "":
 			return "states a key order or a NULLS placement; DuckDB's index keeps neither"
@@ -220,6 +242,18 @@ func IndexRefusal(declared *protocol.DeclaredIndex) string {
 		case part.GetColumn() == "" && strings.TrimSpace(part.GetExpression()) == "":
 			return "has a key part that is neither a column nor an expression"
 		}
+	}
+	return ""
+}
+
+func hnswSettingsRefusal(declared *protocol.DeclaredIndex) string {
+	parts := declared.GetParts()
+	if declared.GetUnique() || len(parts) != 0 && (len(parts) != 1 || parts[0].GetColumn() == "") ||
+		len(parts) == 0 && len(declared.GetFields()) != 1 {
+		return "requires one vector column and cannot be unique"
+	}
+	if _, err := duckdbsql.HNSWOptions(declared.GetStorageParameters()); err != nil {
+		return err.Error()
 	}
 	return ""
 }

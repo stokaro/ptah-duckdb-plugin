@@ -37,7 +37,7 @@ const Kind = ProviderID + "/table-operation"
 const Engine = "duckdb"
 
 const (
-	schemaVersion   = 3
+	schemaVersion   = 4
 	encoding        = "json"
 	canonicalFormat = Kind + "/json-v1"
 )
@@ -128,9 +128,11 @@ type ForeignKey struct {
 // Index is the index of a create-index: each key part is a column or an
 // expression.
 type Index struct {
-	Name   string      `json:"name"`
-	Unique bool        `json:"unique"`
-	Parts  []IndexPart `json:"parts"`
+	Name    string            `json:"name"`
+	Unique  bool              `json:"unique"`
+	Parts   []IndexPart       `json:"parts"`
+	Method  string            `json:"method,omitempty"`
+	Options map[string]string `json:"options,omitempty"`
 }
 
 // IndexPart is one key part of an index.
@@ -165,7 +167,7 @@ func buildModel() *protocol.ValueModel {
 				"DuckDB does not keep, which the render reports as left out",
 			"default": "set-default: the SQL that follows DEFAULT",
 			"key":     "add-primary-key and add-unique: the columns in order",
-			"index":   "create-index: name, unique and key parts, each a column or an expression",
+			"index":   "create-index: name, unique and key parts, each a column or an expression, and optional HNSW method and settings",
 			"tables":  "drop-tables: two or more distinct tables of the owner's schema in the order they are dropped, the owner first",
 		},
 		"execution": "one statement; DuckDB runs every one inside a transaction",
@@ -352,7 +354,7 @@ func (o Operation) statement(schema, table string) (string, error) {
 		if o.Index == nil {
 			return "", fmt.Errorf("a create-index operation names no index")
 		}
-		index := ddl.Index{Name: o.Index.Name, Unique: o.Index.Unique}
+		index := ddl.Index{Name: o.Index.Name, Unique: o.Index.Unique, Method: o.Index.Method, Options: o.Index.Options}
 		for _, part := range o.Index.Parts {
 			index.Parts = append(index.Parts, ddl.IndexPart{Column: part.Column, Expression: part.Expression})
 		}
@@ -429,6 +431,9 @@ func (o Operation) impact() (protocol.ChangeSemantics_Impact, string) {
 	case AddUnique:
 		return protocol.ChangeSemantics_BEHAVIORAL, "Adds a UNIQUE constraint; DuckDB refuses it while two rows share its values"
 	case CreateIndex:
+		if o.Index != nil && o.Index.Method == "HNSW" {
+			return protocol.ChangeSemantics_BEHAVIORAL, "Builds an HNSW index by scanning the vector column and constructing its search graph"
+		}
 		if o.Index != nil && o.Index.Unique {
 			return protocol.ChangeSemantics_BEHAVIORAL, "Creates a unique index; DuckDB refuses it while two rows share a key"
 		}

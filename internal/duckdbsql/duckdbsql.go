@@ -10,6 +10,9 @@ package duckdbsql
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,6 +36,9 @@ type Index struct {
 	// Method is the USING clause, which the catalog writes only for an index
 	// that is not DuckDB's own ART index.
 	Method string
+	// Options preserves the explicit persistent options in catalog SQL.
+	// Values are complete SQL literals, ready for the index renderer.
+	Options map[string]string
 }
 
 // ParseIndex reads `CREATE [UNIQUE] INDEX <name> ON <table> [USING <method>]
@@ -65,11 +71,95 @@ func ParseIndex(statement string) (Index, error) {
 	for _, part := range parts {
 		result.Parts = append(result.Parts, indexPart(part))
 	}
+	if strings.EqualFold(result.Method, "HNSW") {
+		if err := readHNSW(s, &result); err != nil {
+			return Index{}, err
+		}
+	}
 	s.punct(";")
 	if !s.done() {
 		return Index{}, shape("an index statement with a clause after its key")
 	}
 	return result, nil
+}
+
+func readHNSW(s *scanner, index *Index) error {
+	index.Method = "HNSW"
+	if index.Unique || len(index.Parts) != 1 || index.Parts[0].Column == "" {
+		return shape("HNSW requires one column and cannot be unique")
+	}
+	if !s.keyword("WITH") {
+		return nil
+	}
+	options, err := s.parenthesized()
+	if err != nil {
+		return err
+	}
+	index.Options, err = hnswOptions(options)
+	return err
+}
+
+// hnswOptions reads the typed persistent settings that DuckDB 2.0 VSS keeps.
+// The session-level hnsw_ef_search setting is not an index option.
+func hnswOptions(parts []span) (map[string]string, error) {
+	options := make(map[string]string, len(parts))
+	for _, part := range parts {
+		tokens := part.tokens
+		if len(tokens) != 3 || tokens[0].kind != bareWord || tokens[1].value != "=" {
+			return nil, shape("an HNSW option needs a name and a literal value")
+		}
+		key := strings.ToLower(tokens[0].value)
+		if _, exists := options[key]; exists {
+			return nil, shape("a repeated HNSW option: " + key)
+		}
+		if key == "metric" && tokens[2].kind != quotedString {
+			return nil, shape("HNSW metric needs a string literal")
+		}
+		if key != "metric" && tokens[2].kind != bareWord {
+			return nil, shape("HNSW option needs an integer literal: " + key)
+		}
+		options[key] = tokens[2].value
+	}
+	return HNSWOptions(options)
+}
+
+// HNSWOptions validates explicit persistent options and returns canonical
+// SQL literals. It accepts a metric with or without the enclosing quotes.
+func HNSWOptions(input map[string]string) (map[string]string, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+	options := make(map[string]string, len(input))
+	for _, written := range slices.Sorted(maps.Keys(input)) {
+		key := strings.ToLower(written)
+		if _, exists := options[key]; exists {
+			return nil, shape("a repeated HNSW option: " + key)
+		}
+		value := strings.TrimSpace(input[written])
+		switch key {
+		case "metric":
+			if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
+				value = value[1 : len(value)-1]
+			}
+			if !slices.Contains([]string{"l2sq", "cosine", "ip"}, value) {
+				return nil, shape("HNSW metric must be l2sq, cosine, or ip")
+			}
+			options[key] = "'" + value + "'"
+		case "ef_construction", "ef_search", "m", "m0":
+			minimum := int64(1)
+			if key == "m" || key == "m0" {
+				minimum = 2
+			}
+			n, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || n < minimum {
+				return nil, shape("invalid integer value for HNSW option " + key)
+			}
+			options[key] = strconv.FormatInt(n, 10)
+		default:
+			return nil, shape("unknown HNSW option: " + key)
+		}
+	}
+	return options, nil
 }
 
 // indexPart reads one part of an index key.
