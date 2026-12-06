@@ -115,20 +115,23 @@ func TestHostNotesTheTypesDuckDBKeepsInPart(t *testing.T) {
 	path := filepath.Join(c.TempDir(), "types.duckdb")
 	output, err := planSchema(c, path, keptInPart)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
-	c.Assert(output, qt.Equals, planned(
-		`-- DUCKDB: column "label" of table "readings" is declared VARCHAR(20); DuckDB keeps no length and holds it as VARCHAR, which takes text of any length.`,
-		`-- DUCKDB: column "flags" of table "readings" is declared BIT(8); DuckDB keeps no length and holds it as BIT, which takes bits of any length.`,
-		`-- DUCKDB: column "taken" of table "readings" is declared TIMESTAMP(1); DuckDB does not keep precision 1 and holds it as TIMESTAMP_MS, `+
-			`which keeps milliseconds.`,
-		`CREATE TABLE "main"."readings" (`,
-		`  "id" BIGINT NOT NULL,`,
-		`  "label" VARCHAR,`,
-		`  "flags" BIT,`,
-		`  "taken" TIMESTAMP_MS,`,
-		`  "exact" TIMESTAMP_MS,`,
-		`  PRIMARY KEY ("id")`,
-		`);`,
-	))
+	c.Assert(output, qt.Equals,
+		"warning: duckdb: column readings.label: type modifier=VARCHAR(20): length 20 was skipped (unsupported); a CHECK on the column's length keeps the limit\n"+
+			"warning: duckdb: column readings.flags: type modifier=BIT(8): length 8 was skipped (unsupported); a CHECK on the column's bit_length keeps the length\n"+
+			"warning: duckdb: column readings.taken: type modifier=TIMESTAMP(1): precision 1 (DuckDB keeps milliseconds) was skipped (unsupported)\n"+planned(
+			`-- DUCKDB: column "label" of table "readings" is declared VARCHAR(20); DuckDB keeps no length and holds it as VARCHAR, which takes text of any length.`,
+			`-- DUCKDB: column "flags" of table "readings" is declared BIT(8); DuckDB keeps no length and holds it as BIT, which takes bits of any length.`,
+			`-- DUCKDB: column "taken" of table "readings" is declared TIMESTAMP(1); DuckDB does not keep precision 1 and holds it as TIMESTAMP_MS, `+
+				`which keeps milliseconds.`,
+			`CREATE TABLE "main"."readings" (`,
+			`  "id" BIGINT NOT NULL,`,
+			`  "label" VARCHAR,`,
+			`  "flags" BIT,`,
+			`  "taken" TIMESTAMP_MS,`,
+			`  "exact" TIMESTAMP_MS,`,
+			`  PRIMARY KEY ("id")`,
+			`);`,
+		))
 	output, err = applySchema(c, path, keptInPart)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	output, err = planSchema(c, path, keptInPart)

@@ -66,8 +66,8 @@ func TestDescription_ListsTheFeatures(t *testing.T) {
 		provider.DevDatabaseFeature, provider.DevCleanupFeature, provider.ReplayGuardFeature, provider.ObservedColumnsFeature,
 		provider.ObservedPrimaryKeysFeature, provider.ObservedConstraintsFeature, provider.ObservedUniqueConstraintsFeature,
 		provider.ObservedIndexesFeature, provider.ColumnCollationsFeature, provider.EnumColumnsFeature, provider.NormalizeValuesFeature,
-		provider.CommonObjectsFeature, provider.CommonNamespacesFeature, provider.ViewQueryEquivalenceFeature, provider.RenderOmissionsFeature,
-		provider.LinkedReleaseLinesFeature,
+		provider.CommonObjectsFeature, provider.CommonNamespacesFeature, provider.ViewQueryEquivalenceFeature, "schema.sequence-start-is-next-value",
+		provider.RenderOmissionsFeature, provider.LinkedReleaseLinesFeature,
 	}
 	c.Assert(description.GetFeatures(), qt.DeepEquals, want)
 	c.Assert(description.GetEngines()[0].GetFeatures(), qt.DeepEquals, want)
@@ -97,14 +97,13 @@ func TestDescription_DeclaresThePlanningService(t *testing.T) {
 	c.Assert(engine.GetEnumColumns().GetForm(), qt.Equals, protocol.EnumColumns_VALUES_TYPE)
 }
 
-// The provider needs contract 25.32, whose table ownership is its only claim
-// on DuckDB's tables, whatever later contract the SDK it is built with
-// speaks.
-func TestDescription_NeedsTheContractOfTableOwnership(t *testing.T) {
+// The provider needs the first minor of contract 26. Features negotiate table
+// ownership and the other compatible additions independently.
+func TestDescription_NeedsContract26(t *testing.T) {
 	c := testcheck.New(t)
 	minimum := provider.MinimumContract(backend.Description())
 	c.Assert(minimum.GetMajor(), qt.Equals, provider.Revision)
-	c.Assert(minimum.GetMinor(), qt.Equals, uint32(32))
+	c.Assert(minimum.GetMinor(), qt.Equals, uint32(0))
 	c.Assert(minimum.GetMinor() <= provider.ContractMinor, qt.IsTrue)
 }
 

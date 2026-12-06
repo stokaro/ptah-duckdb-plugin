@@ -40,31 +40,32 @@ func TestHostCreatesTablesAndConverges(t *testing.T) {
 
 	output, err := planSchema(c, path, usersAndPosts)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
-	c.Assert(output, qt.Equals, planned(
-		`-- DUCKDB: column "email" of table "users" is declared VARCHAR(255); DuckDB keeps no length and holds it as VARCHAR, which takes text of any length.`,
-		`-- DUCKDB: DuckDB keeps no constraint names; table "users" holds "score_positive" under the names DuckDB gives them.`,
-		`CREATE TABLE "main"."users" (`,
-		`  "id" INTEGER NOT NULL,`,
-		`  "email" VARCHAR NOT NULL UNIQUE,`,
-		`  "name" VARCHAR,`,
-		`  "score" INTEGER DEFAULT 0,`,
-		`  "created_at" TIMESTAMP DEFAULT now(),`,
-		`  "tags" VARCHAR[],`,
-		`  "point" STRUCT(x DOUBLE, y DOUBLE),`,
-		`  PRIMARY KEY ("id"),`,
-		`  CHECK ((score >= 0))`,
-		`);`,
-		`-- DUCKDB: DuckDB keeps no constraint names; table "posts" holds "fk_posts_user" under the names DuckDB gives them.`,
-		`CREATE TABLE "main"."posts" (`,
-		`  "id" INTEGER NOT NULL,`,
-		`  "user_id" INTEGER NOT NULL,`,
-		`  "title" VARCHAR NOT NULL,`,
-		`  PRIMARY KEY ("id"),`,
-		`  FOREIGN KEY ("user_id") REFERENCES "main"."users" ("id")`,
-		`);`,
-		`CREATE UNIQUE INDEX "users_name_score" ON "main"."users" ("name", "score");`,
-		`CREATE INDEX "posts_title" ON "main"."posts" ("title");`,
-	))
+	c.Assert(output, qt.Equals,
+		"warning: duckdb: column users.email: type modifier=VARCHAR(255): length 255 was skipped (unsupported); a CHECK on the column's length keeps the limit\n"+planned(
+			`-- DUCKDB: column "email" of table "users" is declared VARCHAR(255); DuckDB keeps no length and holds it as VARCHAR, which takes text of any length.`,
+			`-- DUCKDB: DuckDB keeps no constraint names; table "users" holds "score_positive" under the names DuckDB gives them.`,
+			`CREATE TABLE "main"."users" (`,
+			`  "id" INTEGER NOT NULL,`,
+			`  "email" VARCHAR NOT NULL UNIQUE,`,
+			`  "name" VARCHAR,`,
+			`  "score" INTEGER DEFAULT 0,`,
+			`  "created_at" TIMESTAMP DEFAULT now(),`,
+			`  "tags" VARCHAR[],`,
+			`  "point" STRUCT(x DOUBLE, y DOUBLE),`,
+			`  PRIMARY KEY ("id"),`,
+			`  CHECK ((score >= 0))`,
+			`);`,
+			`-- DUCKDB: DuckDB keeps no constraint names; table "posts" holds "fk_posts_user" under the names DuckDB gives them.`,
+			`CREATE TABLE "main"."posts" (`,
+			`  "id" INTEGER NOT NULL,`,
+			`  "user_id" INTEGER NOT NULL,`,
+			`  "title" VARCHAR NOT NULL,`,
+			`  PRIMARY KEY ("id"),`,
+			`  FOREIGN KEY ("user_id") REFERENCES "main"."users" ("id")`,
+			`);`,
+			`CREATE UNIQUE INDEX "users_name_score" ON "main"."users" ("name", "score");`,
+			`CREATE INDEX "posts_title" ON "main"."posts" ("title");`,
+		))
 
 	output, err = applySchema(c, path, usersAndPosts)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))

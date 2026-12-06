@@ -229,6 +229,13 @@ stores it in, by parsing it and writing it back in a private in-memory
 database, and fills each declared sequence's settings with DuckDB's defaults,
 so Ptah compares a declaration with a read in the same terms.
 
+DuckDB's `duckdb_sequences().start_value` advances with the counter; it is not
+the `START` value used to create the sequence. The provider therefore lists
+`schema.sequence-start-is-next-value`. A host that recognizes this engine fact
+treats a declared start the counter has reached as unchanged. A start ahead of
+the counter remains a requested sequence change, which the provider refuses
+because replacing the sequence would reset it.
+
 `CompareViewQueries` (`schema.view-query-equivalence`) answers whether a
 declared view's query and the one DuckDB holds are one query. Both texts are
 written back by DuckDB's parser in the same private database and compared
@@ -245,7 +252,7 @@ asks the provider to plan, render and run the changes. `ptah migrations lint`
 splits migration files with the provider's SQL analysis. Versioned migrations
 are described under [Migrations](#migrations).
 
-The provider needs a host of contract 25.32 or later that lists
+The provider needs a host of contract 26.0 or later that lists
 `planning.table-ownership`. Table ownership is the provider's only claim on
 DuckDB's tables: without it Ptah would hand the provider no table to plan, so
 a host that does not list it is refused when it starts the provider. The
