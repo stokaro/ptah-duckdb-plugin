@@ -3,18 +3,19 @@ package tableplan
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	protocol "ptah.run/provider-sdk/protocol/experimental"
+	"ptah.run/provider-sdk/provider"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/coltype"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
 )
 
-// HNSWChangeRefusal checks changes the common comparator cannot express.
-// The host compares index methods but does not compare the settings in
-// StorageParameters. Check them during preparation, before any DDL runs.
-func HNSWChangeRefusal(table *protocol.TablePreparationInput) string {
+// HNSWChangeRefusal protects indexed vectors and checks option changes for
+// hosts that cannot compare persisted index settings.
+func HNSWChangeRefusal(table *protocol.TablePreparationInput, features []string) string {
 	desired := table.GetDesired()
 	for _, current := range table.GetCurrent().GetIndexes() {
 		if current.GetMethod() != "HNSW" {
@@ -22,6 +23,9 @@ func HNSWChangeRefusal(table *protocol.TablePreparationInput) string {
 		}
 		if reason := hnswVectorChange(table, current); reason != "" {
 			return reason
+		}
+		if slices.Contains(features, provider.IndexStorageParametersFeature) {
+			continue
 		}
 		declared := declaredIndex(desired, current.GetName())
 		if IndexMethod(declared) != "HNSW" {
