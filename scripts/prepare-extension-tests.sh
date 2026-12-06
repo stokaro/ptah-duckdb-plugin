@@ -31,11 +31,15 @@ for extension in fts vss; do
 done
 
 checksum() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum "$1" | awk '{print $1}'
-	else
-		shasum -a 256 "$1" | awk '{print $1}'
-	fi
+	# GNU sha256sum prefixes its entire output with a backslash when an MSYS
+	# path needs escaping. That backslash then becomes part of the first awk
+	# field and produces an invalid policy checksum on Windows. Node is already
+	# required below and returns only the digest on every runner.
+	node -e '
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));
+' "$1"
 }
 
 fts=$directory/fts.duckdb_extension
