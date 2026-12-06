@@ -26,7 +26,7 @@ import (
 // provider has no other. The release removes the directory; a process that
 // ends without one leaves it in the temporary directory.
 func (p *Provider) ProvisionDevDatabase(ctx context.Context, request *protocol.ProvisionDevRequest) (*protocol.DevDatabase, error) {
-	description := provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx))
+	description := p.negotiatedDescription(ctx)
 	if err := provider.ValidateProvisionDevRequest(description, request); err != nil {
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the dev database request is not one the provider can answer")
 	}
@@ -82,7 +82,7 @@ func devSpecRefusal(spec string) string {
 // names. Releasing a lease that is gone, or one the provider never gave,
 // succeeds and removes nothing.
 func (p *Provider) ReleaseDevDatabase(ctx context.Context, request *protocol.ReleaseDevRequest) (*protocol.Empty, error) {
-	description := provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx))
+	description := p.negotiatedDescription(ctx)
 	if err := provider.ValidateReleaseDevRequest(description, request); err != nil {
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the dev database release is not one the provider can answer")
 	}

@@ -42,11 +42,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: amd64, runner: ubuntu-22.04, race: '-race' }
-          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, race: '-race' }
-          - { os: darwin, arch: arm64, runner: macos-15, race: '-race' }
-          - { os: darwin, arch: amd64, runner: macos-15-intel, race: '-race' }
-          - { os: windows, arch: amd64, runner: windows-2025, race: '' }
+          - { os: linux, arch: amd64, runner: ubuntu-22.04, race: '-race', extension_platform: linux_amd64 }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, race: '-race', extension_platform: linux_arm64 }
+          - { os: darwin, arch: arm64, runner: macos-15, race: '-race', extension_platform: osx_arm64 }
+          - { os: darwin, arch: amd64, runner: macos-15-intel, race: '-race', extension_platform: osx_amd64 }
+          - { os: windows, arch: amd64, runner: windows-2025, race: '', extension_platform: windows_amd64 }
     env:
       GOWORK: 'off'
       CGO_ENABLED: '1'
@@ -58,6 +58,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare trusted extension artifacts
+        run: sh scripts/prepare-extension-tests.sh "${{ matrix.extension_platform }}" "$GITHUB_ENV"
       - name: Unit tests
         run: go test ${{ matrix.race }} ./...
       - name: Integration tests
@@ -173,6 +175,9 @@ jobs:
         if: steps.host.outputs.skip != 'true'
         working-directory: .host
         run: go build -o "$RUNNER_TEMP/ptah" ./cmd/ptah
+      - name: Prepare trusted extension artifacts
+        if: steps.host.outputs.skip != 'true'
+        run: sh scripts/prepare-extension-tests.sh linux_amd64 "$GITHUB_ENV"
       - name: Host-driven tests
         if: steps.host.outputs.skip != 'true'
         env:

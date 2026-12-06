@@ -20,6 +20,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/backend"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 )
 
 // hostVariable names the Ptah binary the host-driven tests run. The host job
@@ -36,10 +37,14 @@ func hostManifest(c *qt.C) (host, manifest string) {
 		c.Skip(hostVariable + " names no host binary")
 	}
 	binary, digest := providerBinary(c)
-	configuration := map[string]any{"format_version": 2, "providers": []any{map[string]any{
+	selected := map[string]any{
 		"executable": binary, "sha256": digest, "provider_id": backend.ProviderID,
 		"engines": []any{map[string]any{"id": "duckdb", "aliases": make([]string, 0)}},
-	}}}
+	}
+	if policy := os.Getenv(extensionpolicy.EnvironmentVariable); policy != "" {
+		selected["environment"] = []string{extensionpolicy.EnvironmentVariable + "=" + policy}
+	}
+	configuration := map[string]any{"format_version": 2, "providers": []any{selected}}
 	encoded, err := json.Marshal(configuration)
 	c.Assert(err, qt.IsNil)
 	manifest = filepath.Join(c.TempDir(), "providers.json")

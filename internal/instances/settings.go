@@ -39,10 +39,12 @@ func (a Access) setting() string {
 // memoryPath is the path the driver reads as a new in-memory database.
 const memoryPath = ":memory:"
 
-// Settings lists, in a fixed order, the configuration every database opens
-// with. DuckDB reads these before the database starts, and a statement cannot
-// loosen them later: SET enable_external_access=true answers "Cannot enable
-// external access while database is running".
+// Settings lists, in a fixed order, the deny-by-default configuration a
+// database opens with. DuckDB reads these before the database starts, and a
+// statement cannot loosen them later: SET enable_external_access=true answers
+// "Cannot enable external access while database is running". A configured
+// trusted-extension bootstrap differs only while its connection initializer
+// loads exact local artifacts; see bootstrapSettings.
 //
 //   - access_mode is stated, never left automatic.
 //   - autoinstall_known_extensions and autoload_known_extensions are off, so
@@ -60,6 +62,18 @@ const memoryPath = ":memory:"
 //     extension. The database file, its write-ahead log and the temporary
 //     directory DuckDB spills to stay usable.
 func Settings(access Access) []Setting {
+	return settings(access, "false")
+}
+
+// bootstrapSettings permits file access only while the provider loads the
+// exact extension artifacts its process policy verified. The connection
+// initializer turns enable_external_access off before a session can use the
+// database, and DuckDB then refuses to turn it on again.
+func bootstrapSettings(access Access) []Setting {
+	return settings(access, "true")
+}
+
+func settings(access Access, externalAccess string) []Setting {
 	return []Setting{
 		{"access_mode", access.setting()},
 		{"autoinstall_known_extensions", "false"},
@@ -67,7 +81,7 @@ func Settings(access Access) []Setting {
 		{"allow_community_extensions", "false"},
 		{"allow_unsigned_extensions", "false"},
 		{"allow_persistent_secrets", "false"},
-		{"enable_external_access", "false"},
+		{"enable_external_access", externalAccess},
 	}
 }
 
@@ -87,6 +101,16 @@ var hexPair = regexp.MustCompile(`^[0-9A-Fa-f]{2}$`)
 // settings; and a "%" that does not start an escape fails the parse. DSN
 // refuses each of them by name.
 func DSN(path string, access Access) (string, error) {
+	return dsn(path, Settings(access))
+}
+
+// extensionDSN opens the otherwise identical policy with external access
+// during the connection initializer only; see bootstrapSettings.
+func extensionDSN(path string, access Access) (string, error) {
+	return dsn(path, bootstrapSettings(access))
+}
+
+func dsn(path string, settings []Setting) (string, error) {
 	switch {
 	case strings.Contains(path, "?"):
 		return "", refuse(codes.InvalidArgument, "the DuckDB driver cannot open a file whose path contains a question mark")
@@ -96,7 +120,7 @@ func DSN(path string, access Access) (string, error) {
 		return "", refuse(codes.InvalidArgument, "the DuckDB driver cannot open a file whose path has a percent sign not followed by two hexadecimal digits")
 	}
 	var options strings.Builder
-	for i, setting := range Settings(access) {
+	for i, setting := range settings {
 		if i > 0 {
 			options.WriteByte('&')
 		}

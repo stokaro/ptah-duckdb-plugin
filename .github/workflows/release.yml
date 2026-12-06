@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/report-runtime-deps.sh"
+      - "scripts/prepare-extension-tests.sh"
       - "cmd/**"
       - "internal/cmd/releasearchive/**"
       - "internal/releasearchive/**"
@@ -36,11 +37,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: amd64, runner: ubuntu-22.04, exe: '' }
-          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, exe: '' }
-          - { os: darwin, arch: arm64, runner: macos-15, exe: '' }
-          - { os: darwin, arch: amd64, runner: macos-15-intel, exe: '' }
-          - { os: windows, arch: amd64, runner: windows-2025, exe: '.exe' }
+          - { os: linux, arch: amd64, runner: ubuntu-22.04, exe: '', extension_platform: linux_amd64 }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, exe: '', extension_platform: linux_arm64 }
+          - { os: darwin, arch: arm64, runner: macos-15, exe: '', extension_platform: osx_arm64 }
+          - { os: darwin, arch: amd64, runner: macos-15-intel, exe: '', extension_platform: osx_amd64 }
+          - { os: windows, arch: amd64, runner: windows-2025, exe: '.exe', extension_platform: windows_amd64 }
     env:
       GOWORK: "off"
       CGO_ENABLED: "1"
@@ -80,6 +81,8 @@ jobs:
           go version -m "bin/ptah-plugin-duckdb${{ matrix.exe }}" | grep -E 'duckdb|provider-sdk|CGO_ENABLED|GOOS|GOARCH'
       - name: Report runtime dependencies
         run: scripts/report-runtime-deps.sh "bin/ptah-plugin-duckdb${{ matrix.exe }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare trusted extension artifacts
+        run: sh scripts/prepare-extension-tests.sh "${{ matrix.extension_platform }}" "$GITHUB_ENV"
       # The end-to-end tests start the binary this job built, the one the
       # archive carries, instead of building one with the race detector.
       - name: Test the built provider

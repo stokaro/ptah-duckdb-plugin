@@ -16,8 +16,8 @@ import (
 // runs it as, each in a transaction with its checkpoint, or refuses the body
 // whole (see internal/migrationunits), and says of each check assertion
 // whether it only reads rows.
-func (*Provider) SplitMigration(ctx context.Context, request *protocol.SplitMigrationRequest) (*protocol.MigrationSplit, error) {
-	description := provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx))
+func (p *Provider) SplitMigration(ctx context.Context, request *protocol.SplitMigrationRequest) (*protocol.MigrationSplit, error) {
+	description := p.negotiatedDescription(ctx)
 	if err := provider.ValidateSplitMigrationRequest(description, request); err != nil {
 		return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, "the migration split request is not one the provider can answer")
 	}

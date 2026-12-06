@@ -11,10 +11,15 @@ import (
 	"ptah.run/provider-sdk/runtime"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/backend"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 )
 
 func main() {
-	if err := runtime.Serve(backend.Server()); err != nil {
+	policy, err := extensionpolicy.FromEnvironment()
+	if err == nil {
+		err = runtime.Serve(backend.ServerWithExtensionPolicy(policy))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

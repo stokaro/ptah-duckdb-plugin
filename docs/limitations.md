@@ -9,6 +9,7 @@ readerQuestion: "Which DuckDB objects and changes does the provider refuse or no
 goal: "Tell before planning whether a DuckDB schema or change is one the provider refuses, and what to do instead."
 sourceOfTruth:
   - internal/catalog
+  - internal/extensionpolicy
   - internal/tableplan
   - internal/coltype
   - internal/commonobject
@@ -99,7 +100,10 @@ refused.
 - Declared rows and seed files (`ptah seed`, `ptah migrations data`): the
   provider serves no row services.
 - Provider lint rules: `ptah migrations lint` runs Ptah's rules only.
-- An opt-in to external access or to an extension DuckDB does not link.
+- General external file or network access, extension repositories, and
+  arbitrary loadable extensions. An explicit provider manifest can authorize
+  only checksum-bound local `fts` and `vss` artifacts; see
+  [Extensions and files](usage.md#extensions-and-files).
 - Network, MotherDuck, DuckLake and Quack: the provider serves the embedded
   file and in-memory modes only.
 - `duckdb://:memory:<name>` as a `--db-url` or `--dev-url`: Ptah parses the

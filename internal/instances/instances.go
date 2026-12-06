@@ -10,23 +10,31 @@
 // lives until the process ends, so the sessions of one command see each
 // other's changes, and a new process starts with an empty one.
 //
-// Every instance opens with the settings Settings lists: no extension is
-// installed or loaded except those linked into the binary, and SQL cannot
-// reach files, the network or other databases. A refusal is a *Refusal,
-// whose reason the package wrote and which never quotes a path or the
-// driver's text.
+// By default every instance opens with the settings Settings lists: no
+// extension is installed or loaded except those linked into the binary, and
+// SQL cannot reach files, the network or other databases. An explicit process
+// policy may load checksum-bound local FTS or VSS artifacts before a session
+// can use the instance; SQL still starts with external access disabled. A
+// refusal is a *Refusal, whose reason the package wrote and which never quotes
+// a path or the driver's text.
 package instances
 
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/duckdb/duckdb-go/v2"
 	"google.golang.org/grpc/codes"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
 )
 
 // Refusal is an open the registry refuses. Code is the gRPC code the
@@ -47,7 +55,12 @@ type Registry struct {
 	mu     sync.Mutex
 	files  []*instance
 	memory map[string]*instance
+	policy extensionpolicy.Policy
 }
+
+// NewRegistry returns an empty registry under one process-wide extension
+// policy. The zero Registry keeps the deny-by-default policy.
+func NewRegistry(policy extensionpolicy.Policy) Registry { return Registry{policy: policy} }
 
 // instance is one open DuckDB database.
 type instance struct {
@@ -104,7 +117,7 @@ func (r *Registry) OpenFile(ctx context.Context, path string, access Access) (*H
 	// The driver's limits on a path come first, so a path Windows would
 	// refuse to stat, such as one with a question mark, is refused by name
 	// everywhere.
-	dsn, err := DSN(path, access)
+	_, err := DSN(path, access)
 	if err != nil {
 		return nil, err
 	}
@@ -132,9 +145,9 @@ func (r *Registry) OpenFile(ctx context.Context, path string, access Access) (*H
 			return nil, err
 		}
 	}
-	connector, err := duckdb.NewConnector(dsn, nil)
+	connector, err := r.connector(ctx, path, access)
 	if err != nil {
-		return nil, classifyOpen(err, access)
+		return nil, err
 	}
 	opened := &instance{db: sql.OpenDB(connector), access: access, path: canonical, key: "file:" + canonical}
 	if opened.file, err = os.Stat(path); err != nil {
@@ -158,13 +171,9 @@ func (r *Registry) OpenMemory(ctx context.Context, name string) (*Handle, error)
 	if open := r.memory[name]; open != nil {
 		return r.attach(ctx, open)
 	}
-	dsn, err := DSN(memoryPath, ReadWrite)
+	connector, err := r.connector(ctx, memoryPath, ReadWrite)
 	if err != nil {
 		return nil, err
-	}
-	connector, err := duckdb.NewConnector(dsn, nil)
-	if err != nil {
-		return nil, refuse(codes.Unavailable, "DuckDB could not create an in-memory database")
 	}
 	opened := &instance{db: sql.OpenDB(connector), key: "memory:" + name}
 	handle, err := r.attach(ctx, opened)
@@ -179,12 +188,75 @@ func (r *Registry) OpenMemory(ctx context.Context, name string) (*Handle, error)
 	return handle, nil
 }
 
+// connector opens one DuckDB instance. With no trusted extension it uses the
+// old deny-by-default DSN. Otherwise its first connection loads the verified
+// local artifacts and permanently disables external access before the
+// connector is returned to a session.
+func (r *Registry) connector(ctx context.Context, path string, access Access) (*duckdb.Connector, error) {
+	if r.policy.Empty() {
+		dsn, err := DSN(path, access)
+		if err != nil {
+			return nil, err
+		}
+		connector, err := duckdb.NewConnector(dsn, nil)
+		if err != nil {
+			return nil, classifyOpen(err, access)
+		}
+		return connector, nil
+	}
+	artifacts, err := r.policy.Artifacts()
+	if err != nil {
+		return nil, refuse(codes.FailedPrecondition, err.Error())
+	}
+	dsn, err := extensionDSN(path, access)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	var initializeErr error
+	connector, err := duckdb.NewConnector(dsn, func(execer driver.ExecerContext) error {
+		once.Do(func() { initializeErr = initializeExtensions(ctx, execer, artifacts) })
+		return initializeErr
+	})
+	if err != nil {
+		return nil, classifyOpen(err, access)
+	}
+	return connector, nil
+}
+
+func initializeExtensions(ctx context.Context, execer driver.ExecerContext, artifacts []extensionpolicy.Artifact) error {
+	for _, artifact := range artifacts {
+		statement := "LOAD '" + strings.ReplaceAll(artifact.Path, "'", "''") + "'"
+		if _, err := execer.ExecContext(ctx, statement, nil); err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = execer.ExecContext(cleanup, "SET enable_external_access=false", nil)
+			cancel()
+			return &extensionInitializationError{reason: fmt.Sprintf("trusted DuckDB extension %q could not be loaded", artifact.Name)}
+		}
+	}
+	if _, err := execer.ExecContext(ctx, "SET enable_external_access=false", nil); err != nil {
+		return &extensionInitializationError{reason: "DuckDB external access could not be disabled after loading trusted extensions"}
+	}
+	return nil
+}
+
+// extensionInitializationError identifies a trusted artifact that DuckDB
+// refused, or a database instance that could not be confined after loading.
+// attach turns it into a stable refusal without exposing driver text or a
+// local artifact path.
+type extensionInitializationError struct{ reason string }
+
+func (e *extensionInitializationError) Error() string { return e.reason }
+
 // attach takes a connection of open for a new session. The caller holds mu.
 func (r *Registry) attach(ctx context.Context, open *instance) (*Handle, error) {
 	conn, err := open.db.Conn(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if initialization, ok := errors.AsType[*extensionInitializationError](err); ok {
+			return nil, refuse(codes.FailedPrecondition, initialization.Error())
 		}
 		return nil, refuse(codes.Unavailable, "DuckDB did not give the session a connection")
 	}

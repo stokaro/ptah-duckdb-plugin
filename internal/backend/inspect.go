@@ -43,7 +43,7 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	engine := provider.NegotiatedDescription(Description(), provider.HostFeatures(ctx)).GetEngines()[0]
+	engine := p.negotiatedDescription(ctx).GetEngines()[0]
 	schemas, err := catalog.Schemas(ctx, current.handle.Conn(), current.database)
 	if err != nil {
 		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")

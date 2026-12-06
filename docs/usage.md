@@ -9,6 +9,7 @@ readerQuestion: "How does Ptah connect to a DuckDB database through this provide
 goal: "Point Ptah at a DuckDB file or in-memory database, run a schema change on it, and choose the database a run rehearses on."
 sourceOfTruth:
   - internal/address
+  - internal/extensionpolicy
   - internal/instances
   - internal/backend/sessions.go
   - internal/backend/identity.go
@@ -136,12 +137,22 @@ itself keeps every other process out of a file one process writes.
 ## Extensions and files
 
 DuckDB can download and load extensions and read or write files a statement
-names. The provider allows neither: every database opens with
-`enable_external_access`, `autoinstall_known_extensions` and
+names. The default provider policy allows none of those actions. Every session
+has `enable_external_access`, `autoinstall_known_extensions` and
 `autoload_known_extensions` off, so a statement never downloads an extension,
 attaches another database, or reads or writes a file but the database itself.
 The extensions linked into the library keep working, `json`, `parquet`, `icu`
-and `core_functions` among them. The provider offers no opt-in to more yet.
+and `core_functions` among them.
+
+An explicit provider manifest can authorize the `fts` and `vss` extensions.
+Set `PTAH_DUCKDB_TRUSTED_EXTENSIONS` in the manifest's `environment` array to a
+JSON array of objects with `name`, an absolute local `path`, and the artifact's
+`sha256`. The artifacts must be unpacked DuckDB 2.0.0 extension files for the
+provider's platform. The provider downloads nothing. It verifies the files,
+loads them before a session opens, and disables external access again. The same
+policy applies to live, scratch and dev databases. See
+[Trust FTS or VSS explicitly](../README.md#trust-fts-or-vss-explicitly) for the
+complete manifest and failure behavior.
 
 ## Dev databases
 

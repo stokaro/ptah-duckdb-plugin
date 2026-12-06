@@ -124,13 +124,19 @@ func testCommand(ctx context.Context, binary string, args ...string) *exec.Cmd {
 // host lists errors.reasons, so a refusal carries the provider's reason, and
 // planning.table-ownership, which a host must list to start the provider.
 func startProvider(c *qt.C) *providerruntime.Client {
+	return startProviderWithEnvironment(c, nil)
+}
+
+// startProviderWithEnvironment starts the exact provider binary with the
+// explicit manifest environment entries given. Nothing inherited reaches it.
+func startProviderWithEnvironment(c *qt.C, environment []string) *providerruntime.Client {
 	c.Helper()
 	binary, digest := providerBinary(c)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	client, err := providerruntime.Start(ctx, providerruntime.Options{
 		Executable: binary, SHA256: digest, ProviderID: backend.ProviderID,
-		HostFeatures: []string{provider.ErrorReasonsFeature, provider.TableOwnershipFeature}, StartupTimeout: 60 * time.Second,
+		Environment: environment, HostFeatures: []string{provider.ErrorReasonsFeature, provider.TableOwnershipFeature}, StartupTimeout: 60 * time.Second,
 	})
 	c.Assert(err, qt.IsNil)
 	c.Cleanup(client.Close)

@@ -66,7 +66,7 @@ func (p *Provider) Open(ctx context.Context, request *protocol.OpenRequest) (*pr
 		Database:      database,
 		DefaultSchema: defaultSchema,
 		ServerVersion: version,
-		Features:      negotiatedFeatures(ctx),
+		Features:      p.negotiatedFeatures(ctx),
 		Identifiers:   identifierRules(),
 		Capabilities:  sessionCapabilities(),
 	}, nil
