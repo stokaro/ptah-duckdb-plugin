@@ -179,6 +179,9 @@ func carried(reads []catalog.Schema, features []string) error {
 	}
 	for _, read := range reads {
 		for _, table := range read.Tables {
+			if err := checkHNSWInspection(read.Name, table, features); err != nil {
+				return err
+			}
 			checks := []struct {
 				present bool
 				feature string
@@ -211,6 +214,23 @@ func carried(reads []catalog.Schema, features []string) error {
 			if err := need(provider.CommonObjectsFeature, fmt.Sprintf("sequence %q.%q", read.Name, read.Sequences[0].Name)); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func checkHNSWInspection(schema string, table catalog.Table, features []string) error {
+	for _, index := range table.Indexes {
+		if index.Method != "HNSW" {
+			continue
+		}
+		switch {
+		case !slices.Contains(features, vssExtensionFeature):
+			return providerruntime.ErrorWithReason(codes.FailedPrecondition,
+				fmt.Sprintf("HNSW index %q on table %q.%q needs a trusted VSS extension", index.Name, schema, table.Name))
+		case !slices.Contains(features, provider.IndexMethodsFeature):
+			return providerruntime.ErrorWithReason(codes.FailedPrecondition,
+				fmt.Sprintf("HNSW index %q on table %q.%q needs a host that reads %s", index.Name, schema, table.Name, provider.IndexMethodsFeature))
 		}
 	}
 	return nil
@@ -281,6 +301,7 @@ func observedTable(database, schema string, table catalog.Table, features []stri
 	}
 	for _, index := range table.Indexes {
 		observed := &protocol.ObservedIndex{Name: index.Name, TableName: table.Name, Schema: schema, Unique: index.Unique}
+		observed.Method, observed.StorageParameters = index.Method, index.Options
 		for _, part := range index.Parts {
 			if part.Column != "" {
 				observed.Columns = append(observed.Columns, part.Column)

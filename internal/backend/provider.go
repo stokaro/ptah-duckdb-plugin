@@ -219,7 +219,7 @@ func providerFeatures(policy extensionpolicy.Policy) []string {
 		features = append(features, ftsExtensionFeature)
 	}
 	if policy.Enabled(extensionpolicy.VSS) {
-		features = append(features, vssExtensionFeature)
+		features = append(features, vssExtensionFeature, provider.IndexMethodsFeature)
 	}
 	if identity := policy.Identity(); identity != "" {
 		features = append(features, extensionPolicyFeaturePrefix+identity)

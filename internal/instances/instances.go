@@ -217,7 +217,17 @@ func (r *Registry) connector(ctx context.Context, path string, access Access) (*
 	var initializeErr error
 	connector, err := duckdb.NewConnector(dsn, func(execer driver.ExecerContext) error {
 		once.Do(func() { initializeErr = initializeExtensions(ctx, execer, artifacts) })
-		return initializeErr
+		if initializeErr != nil {
+			return initializeErr
+		}
+		if r.policy.Enabled(extensionpolicy.VSS) {
+			// DuckDB applies this option to a connection. Transactions
+			// take a second connection from the same instance.
+			if _, err := execer.ExecContext(context.WithoutCancel(ctx), "SET hnsw_enable_experimental_persistence=true", nil); err != nil {
+				return &extensionInitializationError{reason: "DuckDB VSS index persistence could not be enabled"}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, classifyOpen(err, access)
@@ -230,9 +240,7 @@ func initializeExtensions(ctx context.Context, execer driver.ExecerContext, arti
 		path := extensionLoadPath(artifact.Path, runtime.GOOS)
 		statement := "LOAD '" + strings.ReplaceAll(path, "'", "''") + "'"
 		if _, err := execer.ExecContext(ctx, statement, nil); err != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_, _ = execer.ExecContext(cleanup, "SET enable_external_access=false", nil)
-			cancel()
+			confineAfterFailure(ctx, execer)
 			return &extensionInitializationError{reason: fmt.Sprintf("trusted DuckDB extension %q could not be loaded", artifact.Name)}
 		}
 	}
@@ -240,6 +248,12 @@ func initializeExtensions(ctx context.Context, execer driver.ExecerContext, arti
 		return &extensionInitializationError{reason: "DuckDB external access could not be disabled after loading trusted extensions"}
 	}
 	return nil
+}
+
+func confineAfterFailure(ctx context.Context, execer driver.ExecerContext) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = execer.ExecContext(cleanup, "SET enable_external_access=false", nil)
 }
 
 // extensionLoadPath returns a path DuckDB can read as a SQL string literal.

@@ -154,6 +154,31 @@ policy applies to live, scratch and dev databases. See
 [Trust FTS or VSS explicitly](../README.md#trust-fts-or-vss-explicitly) for the
 complete manifest and failure behavior.
 
+### Persistent HNSW indexes
+
+Configure trusted VSS and use a Ptah host that preserves fixed array sizes in
+SQL schema input. An index can name a single stored `FLOAT[N]` column.
+
+```sql
+CREATE TABLE chunk_embedding (id INTEGER PRIMARY KEY, embedding FLOAT[3]);
+CREATE INDEX vector_search_chunk_index ON chunk_embedding USING HNSW (embedding)
+  WITH (metric = 'cosine', ef_construction = 128, m = 16);
+```
+
+Inspection retains the method, key column, and explicit persistent settings
+`metric`, `ef_construction`, `ef_search`, `m`, and `m0`. The provider enables
+DuckDB 2.0.0's experimental HNSW persistence on its connections when trusted
+VSS is configured. The query-time setting `hnsw_ef_search` is separate from the
+stored definition.
+
+An unrelated additive change leaves the index and vectors in place. Ptah
+refuses an in-place change to the index's stored options because the shared
+index comparison does not plan a rebuild for that change. To make the change,
+review a migration that drops the named index and builds it with the new
+options. Building HNSW consumes time and memory, and the index is unavailable
+between a separately committed drop and create. A change to the indexed vector
+type requires a data migration with new vectors.
+
 ## Dev databases
 
 A command that takes `--dev-url`, such as `migrations lint` or `migrations

@@ -220,13 +220,14 @@ func readIndexes(ctx context.Context, conn Querier, database, schema string, tab
 		if err != nil {
 			return unsupported("the provider cannot read the key of index %q of table %q", index.Name, tableName)
 		}
-		if parsed.Method != "" {
+		if parsed.Method != "" && parsed.Method != "HNSW" {
 			return unsupported("index %q of table %q uses method %s, which the provider does not read", index.Name, tableName, parsed.Method)
 		}
 		if parsed.Unique != index.Unique {
 			return unsupported("index %q of table %q reports a uniqueness its statement does not", index.Name, tableName)
 		}
 		index.Parts, index.Comment = parsed.Parts, text(comment)
+		index.Method, index.Options = parsed.Method, parsed.Options
 		tables[at].Indexes = append(tables[at].Indexes, index)
 	}
 	return rows.Err()

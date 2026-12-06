@@ -130,13 +130,17 @@ func startProvider(c *qt.C) *providerruntime.Client {
 // startProviderWithEnvironment starts the exact provider binary with the
 // explicit manifest environment entries given. Nothing inherited reaches it.
 func startProviderWithEnvironment(c *qt.C, environment []string) *providerruntime.Client {
+	return startProviderWithFeatures(c, environment, []string{provider.ErrorReasonsFeature, provider.TableOwnershipFeature})
+}
+
+func startProviderWithFeatures(c *qt.C, environment, features []string) *providerruntime.Client {
 	c.Helper()
 	binary, digest := providerBinary(c)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	client, err := providerruntime.Start(ctx, providerruntime.Options{
 		Executable: binary, SHA256: digest, ProviderID: backend.ProviderID,
-		Environment: environment, HostFeatures: []string{provider.ErrorReasonsFeature, provider.TableOwnershipFeature}, StartupTimeout: 60 * time.Second,
+		Environment: environment, HostFeatures: features, StartupTimeout: 60 * time.Second,
 	})
 	c.Assert(err, qt.IsNil)
 	c.Cleanup(client.Close)

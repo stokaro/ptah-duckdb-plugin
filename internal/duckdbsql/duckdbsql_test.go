@@ -24,6 +24,8 @@ func TestParseIndex_HappyPath(t *testing.T) {
 			duckdbsql.Index{Parts: []duckdbsql.IndexPart{{Expression: "((a + b))"}, {Expression: "(lower(CAST(j AS VARCHAR)))"}}}},
 		{"qualified table", `CREATE INDEX ix ON s."My Table"(a);`, duckdbsql.Index{Parts: []duckdbsql.IndexPart{{Column: "a"}}}},
 		{"method", "CREATE INDEX h ON t USING HNSW (v);", duckdbsql.Index{Method: "HNSW", Parts: []duckdbsql.IndexPart{{Column: "v"}}}},
+		{"persistent HNSW options", "CREATE INDEX h ON t USING HNSW (v) WITH (ef_construction = 128, M = 16, metric = 'cosine' );",
+			duckdbsql.Index{Method: "HNSW", Parts: []duckdbsql.IndexPart{{Column: "v"}}, Options: map[string]string{"ef_construction": "128", "m": "16", "metric": "'cosine'"}}},
 		{"no semicolon", "CREATE INDEX i ON t(a)", duckdbsql.Index{Parts: []duckdbsql.IndexPart{{Column: "a"}}}},
 		{"string with a comma", "CREATE INDEX i ON t((coalesce(a, 'x,y')));",
 			duckdbsql.Index{Parts: []duckdbsql.IndexPart{{Expression: "(coalesce(a, 'x,y'))"}}}},
@@ -43,6 +45,13 @@ func TestParseIndex_FailurePath(t *testing.T) {
 		"", "CREATE TABLE t(a INTEGER);", "CREATE INDEX ON t(a);", "CREATE INDEX i t(a);", "CREATE INDEX i ON t;",
 		"CREATE INDEX i ON t(a) WHERE a > 0;", "CREATE INDEX i ON t(a, );", "CREATE INDEX i ON t(a", "CREATE INDEX i ON t('a;",
 		"CREATE INDEX i ON t USING (a);",
+		"CREATE UNIQUE INDEX h ON t USING HNSW (v);",
+		"CREATE INDEX h ON t USING HNSW ((v * 2));",
+		"CREATE INDEX h ON t USING HNSW (v, w);",
+		"CREATE INDEX h ON t USING HNSW (v) WITH (hnsw_ef_search = 64);",
+		"CREATE INDEX h ON t USING HNSW (v) WITH (ef_search = '64');",
+		"CREATE INDEX h ON t USING HNSW (v) WITH (M = 2, m = 3);",
+		"CREATE INDEX h ON t USING HNSW (v) WITH (M0 = 1);",
 	}
 	for _, statement := range statements {
 		t.Run(statement, func(t *testing.T) {

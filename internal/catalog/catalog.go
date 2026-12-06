@@ -123,6 +123,8 @@ type Index struct {
 	Unique  bool
 	Parts   []duckdbsql.IndexPart
 	Comment string
+	Method  string
+	Options map[string]string
 }
 
 // View is a view and its query as DuckDB stores it.

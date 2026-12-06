@@ -11,8 +11,12 @@ package ddl
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
 )
 
 // ErrOperand is the error every refusal wraps.
@@ -216,9 +220,11 @@ type IndexPart struct {
 
 // Index is what a CREATE INDEX makes.
 type Index struct {
-	Name   string
-	Unique bool
-	Parts  []IndexPart
+	Name    string
+	Unique  bool
+	Parts   []IndexPart
+	Method  string
+	Options map[string]string
 }
 
 // CreateIndex writes CREATE [UNIQUE] INDEX on schema.table. An index is in
@@ -242,7 +248,25 @@ func CreateIndex(schema, table string, index Index) (string, error) {
 	if index.Unique {
 		unique = "UNIQUE "
 	}
-	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", unique, Quote(index.Name), Qualified(schema, table), strings.Join(parts, ", ")), nil
+	if index.Method == "" && len(index.Options) == 0 {
+		return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", unique, Quote(index.Name), Qualified(schema, table), strings.Join(parts, ", ")), nil
+	}
+	if index.Method != "HNSW" || index.Unique || len(index.Parts) != 1 || index.Parts[0].Column == "" {
+		return "", operand("HNSW needs one column and cannot be unique")
+	}
+	options, err := duckdbsql.HNSWOptions(index.Options)
+	if err != nil {
+		return "", operand("%v", err)
+	}
+	statement := fmt.Sprintf("CREATE INDEX %s ON %s USING HNSW (%s)", Quote(index.Name), Qualified(schema, table), parts[0])
+	if len(options) > 0 {
+		rendered := make([]string, 0, len(options))
+		for _, option := range slices.Sorted(maps.Keys(options)) {
+			rendered = append(rendered, option+" = "+options[option])
+		}
+		statement += " WITH (" + strings.Join(rendered, ", ") + ")"
+	}
+	return statement, nil
 }
 
 // DropIndex writes DROP INDEX schema.name.

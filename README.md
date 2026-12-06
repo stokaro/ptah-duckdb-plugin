@@ -216,7 +216,8 @@ What a read refuses, by name:
   same column: without names a read cannot tell them apart;
 - a view that names its columns (`CREATE VIEW v (a, b) AS ...`) and a comment
   on a view's column;
-- an index with a method other than DuckDB's own ART index;
+- an index with an unknown method, or an HNSW index without trusted VSS
+  and a host that reads `schema.index-methods`;
 - anything the host did not negotiate a way to receive: a table needs
   `schema.observed-columns`, a primary key `schema.observed-primary-keys`, a
   `CHECK` or foreign key `schema.observed-constraints`, a `UNIQUE` over
@@ -370,7 +371,7 @@ not enforced, a `UNIQUE` over an expression (declare a unique index instead)
 and, for a host that does not read UNIQUE constraints, one over several
 columns, foreign key rules other than `NO ACTION` and
 `RESTRICT`, deferrable keys, `MATCH`, keys into another schema, partial
-indexes, index methods other than ART, operator classes, `INCLUDE`, key order
+indexes, index methods other than ART and supported HNSW, operator classes, `INCLUDE`, key order
 and `NULLS` placement, invisible indexes, triggers, table collations, storage
 engines, materialized views, `WITH CHECK OPTION`, roles and grants.
 
@@ -488,6 +489,10 @@ again before each database instance, loads only the named local artifacts,
 then disables external access before it exposes a session. A missing, changed
 or incompatible artifact stops the database open before any schema statement
 runs.
+
+With trusted VSS, Ptah can inspect and declare an HNSW index on one fixed-size
+`FLOAT` array column. See [Persistent HNSW indexes](docs/usage.md#persistent-hnsw-indexes)
+for the supported settings and migration behavior.
 
 One policy applies to live, scratch and provisioned dev databases. The
 negotiated feature set includes `duckdb.extension.fts` or
