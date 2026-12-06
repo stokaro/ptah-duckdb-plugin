@@ -75,7 +75,10 @@ func hostComparesViewQueries(c *qt.C) bool {
 	c.Assert(err, qt.IsNil)
 	index := slices.IndexFunc(info.Deps, func(module *debug.Module) bool { return slices.Contains(providerSDKModules, module.Path) })
 	c.Assert(index >= 0, qt.IsTrue, qt.Commentf("the host binary %s names no provider-sdk", host))
-	return semver.Compare(info.Deps[index].Version, viewQueriesSince) >= 0
+	sdk := info.Deps[index]
+	// The module moved after the view comparison call landed. Its newer
+	// path identifies that contract even in a local workspace build.
+	return sdk.Path == "ptah.run/provider-sdk" || semver.Compare(sdk.Version, viewQueriesSince) >= 0
 }
 
 // hostCommand runs one command of the host with this provider selected for
@@ -87,6 +90,19 @@ func hostCommand(c *qt.C, args ...string) (string, error) {
 	defer cancel()
 	output, err := testCommand(ctx, host, append(args, "--provider-config", manifest, "--provider-engine", "duckdb")...).CombinedOutput()
 	return string(output), err
+}
+
+func hostNegotiates(c *qt.C, feature string) bool {
+	c.Helper()
+	output, err := hostCommand(c, "providers", "check", "--json")
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
+	var report struct {
+		Provider struct {
+			Features []string `json:"features"`
+		} `json:"provider"`
+	}
+	c.Assert(json.Unmarshal([]byte(output), &report), qt.IsNil)
+	return slices.Contains(report.Provider.Features, feature)
 }
 
 // schemaFile writes a desired schema into a new SQL file and returns its

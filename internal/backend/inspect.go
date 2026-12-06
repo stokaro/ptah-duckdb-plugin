@@ -15,6 +15,7 @@ import (
 	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/coltype"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/history"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/metadata"
 )
 
@@ -73,9 +74,37 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		Coverage:        &protocol.ModelCoverage{Representation: protocol.ValueInput_OBSERVED},
 		ReservedObjects: reserved,
 	}
+	snapshot.Coverage.Kinds = []*protocol.ModelKindCoverage{{Model: macroobject.ObservedModel(), Knowledge: macroCoverageKnowledge(request)}}
+	for _, schema := range scope {
+		snapshot.Coverage.Kinds[0].Regions = append(snapshot.Coverage.Kinds[0].Regions, &protocol.ModelNamespaceKnowledge{
+			Scope: namespace(current.database, schema), Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE},
+		})
+	}
 	for _, read := range reads {
+		if len(read.Macros) != 0 && !slices.Contains(engine.GetFeatures(), provider.SQLStatementsFeature) {
+			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition,
+				fmt.Sprintf("macro %q.%q needs a host that reads %s", read.Name, read.Macros[0].Name, provider.SQLStatementsFeature))
+		}
+		if len(read.Macros) != 0 && !slices.Contains(engine.GetFeatures(), provider.ValueContextFeature) {
+			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition,
+				fmt.Sprintf("macro %q.%q needs a host that reads %s", read.Name, read.Macros[0].Name, provider.ValueContextFeature))
+		}
 		for _, table := range read.Tables {
 			snapshot.Tables = append(snapshot.Tables, observedTable(current.database, read.Name, table, engine.GetFeatures()))
+		}
+		for _, macro := range read.Macros {
+			definition := macroobject.Definition{Body: macro.Body, Parameters: make([]macroobject.Parameter, len(macro.Parameters))}
+			for i, parameter := range macro.Parameters {
+				definition.Parameters[i] = macroobject.Parameter{Name: parameter.Name, Type: parameter.Type, Default: parameter.Default}
+			}
+			captured, err := macroobject.Capture("", protocol.ValueInput_OBSERVED, macroobject.Owner(current.database, read.Name, macro.Name), definition)
+			if err != nil {
+				return nil, callFailed(ctx, "the provider could not capture a DuckDB macro")
+			}
+			snapshot.NativeObjects = append(snapshot.NativeObjects, captured.GetValue())
+			snapshot.Coverage.Subjects = append(snapshot.Coverage.Subjects, &protocol.ModelSubjectCoverage{Kind: macroobject.Kind,
+				Subject: captured.GetValue().GetOwner(), NormalizedSubject: captured.GetNormalizedOwner(),
+				Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
 		}
 	}
 	if kinds := engine.GetCommonObjects().GetKinds(); len(kinds) > 0 {
@@ -89,6 +118,13 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		snapshot.ScopeBindings = append(snapshot.ScopeBindings, binding)
 	}
 	return snapshot, nil
+}
+
+func macroCoverageKnowledge(request *protocol.InspectRequest) *protocol.ModelKnowledge {
+	if len(request.GetSchemas()) == 0 {
+		return &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}
+	}
+	return &protocol.ModelKnowledge{State: protocol.ModelKnowledge_UNINSPECTED, Reason: "schemas outside the requested inspection scope were not read"}
 }
 
 // reserve takes the provider's own tables out of reads and returns them as
@@ -160,7 +196,7 @@ func checkScope(scope, features []string) error {
 func readSchemas(ctx context.Context, current *session, scope []string) ([]catalog.Schema, error) {
 	reads := make([]catalog.Schema, 0, len(scope))
 	for _, schema := range scope {
-		read, err := catalog.Read(ctx, current.handle.Conn(), current.database, schema)
+		read, err := catalog.Read(ctx, current.handle.Conn(), current.database, schema, current.handle.Macros())
 		if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
 			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
 		}

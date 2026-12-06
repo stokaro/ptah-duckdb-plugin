@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -9,6 +10,8 @@ import (
 	"google.golang.org/grpc/codes"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 	providerruntime "ptah.run/provider-sdk/runtime"
+
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 )
 
 // Execute runs the units of one request in order and reports how many of them
@@ -37,6 +40,7 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 	defer current.mu.Unlock()
 	var run interface {
 		ExecContext(context.Context, string, ...any) (interface{ RowsAffected() (int64, error) }, error)
+		QueryRowContext(context.Context, string, ...any) *sql.Row
 	}
 	var record *transaction
 	if id := request.GetTransactionId(); id != "" {
@@ -52,6 +56,13 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 		if err := ctx.Err(); err != nil {
 			return stoppedAt(applied, fmt.Sprintf("the call ended before unit %d of %d ran", applied+1, len(units))), nil
 		}
+		changes, err := macroChanges(ctx, run, statement)
+		if err != nil {
+			if record != nil {
+				record.failed = true
+			}
+			return stoppedAt(applied, fmt.Sprintf("the provider could not preserve macro metadata for unit %d of %d", applied+1, len(units))), nil
+		}
 		if _, err := run.ExecContext(ctx, statement); err != nil {
 			if record != nil {
 				record.failed = true
@@ -61,6 +72,11 @@ func (p *Provider) Execute(ctx context.Context, request *protocol.ExecuteRequest
 					Diagnostic: &protocol.ProviderDiagnostic{Reason: fmt.Sprintf("the call ended while unit %d of %d was running", applied+1, len(units))}}, nil
 			}
 			return stoppedAt(applied, fmt.Sprintf("DuckDB refused unit %d of %d with %s", applied+1, len(units), refusalKind(err))), nil
+		}
+		if record != nil {
+			record.macroChanges = append(record.macroChanges, changes...)
+		} else {
+			current.handle.Macros().Apply(changes)
 		}
 		applied++
 	}
@@ -74,11 +90,33 @@ func (c connExec) ExecContext(ctx context.Context, statement string, args ...any
 	return c.current.handle.Conn().ExecContext(ctx, statement, args...)
 }
 
+func (c connExec) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return c.current.handle.Conn().QueryRowContext(ctx, query, args...)
+}
+
 // txExec runs a statement in a handle's transaction.
 type txExec struct{ record *transaction }
 
 func (t txExec) ExecContext(ctx context.Context, statement string, args ...any) (interface{ RowsAffected() (int64, error) }, error) {
 	return t.record.tx.ExecContext(ctx, statement, args...)
+}
+
+func (t txExec) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return t.record.tx.QueryRowContext(ctx, query, args...)
+}
+
+func macroChanges(ctx context.Context, run interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, statement string) ([]macrostate.Change, error) {
+	changes, err := macrostate.Changes(statement, "main")
+	if err != nil || len(changes) == 0 {
+		return changes, err
+	}
+	var schema string
+	if err := run.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+		return nil, err
+	}
+	return macrostate.Changes(statement, schema)
 }
 
 // stoppedAt reports a batch that ran applied units and then stopped before

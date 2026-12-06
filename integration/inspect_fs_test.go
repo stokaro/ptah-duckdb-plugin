@@ -16,6 +16,7 @@ import (
 	"ptah.run/provider-sdk/provider"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/backend"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
 
@@ -25,7 +26,7 @@ func readerFeatures() []string {
 	return []string{
 		provider.ErrorReasonsFeature, provider.ObservedColumnsFeature, provider.ObservedPrimaryKeysFeature,
 		provider.ObservedConstraintsFeature, provider.ObservedUniqueConstraintsFeature, provider.ObservedIndexesFeature, provider.CommonObjectsFeature,
-		provider.CommonNamespacesFeature, provider.TableOwnershipFeature,
+		provider.CommonNamespacesFeature, provider.TableOwnershipFeature, provider.SQLStatementsFeature, provider.ValueContextFeature,
 	}
 }
 
@@ -173,6 +174,38 @@ func TestInspect_SelectsMainForAHostWithoutNamespaces(t *testing.T) {
 	c.Assert(snapshot.GetCommonObjects().GetNamespaces(), qt.HasLen, 0)
 }
 
+func TestInspect_ScalarMacros(t *testing.T) {
+	c := testcheck.New(t)
+	statements := []string{
+		`CREATE SCHEMA analytics`,
+		`CREATE MACRO analytics.hk_country(country_code) AS coalesce(nullif(country_code, ''), 'unknown')`,
+		`CREATE MACRO analytics.hk_browser(ua, fallback := 'Other') AS CASE WHEN ua LIKE '%Firefox%' THEN 'Firefox' ELSE fallback END`,
+	}
+	path := seedFile(c, "macros.duckdb", statements)
+	snapshot, err := inspectAs(c, readerFeatures(), fileAddress(path))
+	c.Assert(err, qt.IsNil)
+	c.Assert(snapshot.GetNativeObjects(), qt.HasLen, 2)
+	first := snapshot.GetNativeObjects()[0]
+	c.Assert(first.GetKind(), qt.Equals, macroobject.Kind)
+	c.Assert(first.GetOwner(), qt.CmpEquals(protocmp.Transform()), macroobject.Owner("macros", "analytics", "hk_browser"))
+	definition, err := macroobject.DefinitionOf(first, protocol.ValueInput_OBSERVED)
+	c.Assert(err, qt.IsNil)
+	c.Assert(definition.Parameters, qt.HasLen, 2)
+	c.Assert(definition.Parameters[1].Default, qt.IsNotNil)
+	c.Assert(*definition.Parameters[1].Default, qt.Equals, "'Other'")
+	c.Assert(definition.Body, qt.Contains, "Firefox")
+	c.Assert(snapshot.GetCoverage().GetKinds(), qt.HasLen, 1)
+	c.Assert(snapshot.GetCoverage().GetKinds()[0].GetModel().GetKind(), qt.Equals, macroobject.Kind)
+	c.Assert(snapshot.GetCoverage().GetKinds()[0].GetKnowledge().GetState(), qt.Equals, protocol.ModelKnowledge_COMPLETE)
+	c.Assert(snapshot.GetCoverage().GetSubjects(), qt.HasLen, 2)
+
+	selected, err := inspectAs(c, readerFeatures(), fileAddress(seedFile(c, "selected-macros.duckdb", statements)), "analytics")
+	c.Assert(err, qt.IsNil)
+	c.Assert(selected.GetNativeObjects(), qt.HasLen, 2)
+	c.Assert(selected.GetCoverage().GetKinds()[0].GetKnowledge().GetState(), qt.Equals, protocol.ModelKnowledge_UNINSPECTED)
+	c.Assert(selected.GetCoverage().GetKinds()[0].GetRegions(), qt.HasLen, 1)
+}
+
 func TestInspectEmptyDatabase_UnderEveryHost(t *testing.T) {
 	for _, features := range [][]string{nil, readerFeatures()} {
 		t.Run("", func(t *testing.T) {
@@ -195,10 +228,6 @@ func TestInspect_FailurePath(t *testing.T) {
 	}{
 		{"another schema for a host that reads no namespaces", []string{"CREATE SCHEMA other"}, featuresWithout(provider.CommonNamespacesFeature), nil,
 			`the read covers schema "other", which needs a host that reads schema.common-namespaces; select main to read it alone`},
-		{"a macro", []string{"CREATE MACRO add1(a) AS a + 1"}, readerFeatures(), nil,
-			`schema "main" holds macro "add1", which the provider does not read`},
-		{"a macro in another schema", []string{"CREATE SCHEMA tools", "CREATE MACRO tools.add1(a) AS a + 1"}, readerFeatures(), nil,
-			`schema "tools" holds macro "add1", which the provider does not read`},
 		{"a table for a host that reads no columns", []string{"CREATE TABLE t(a INTEGER)"}, []string{provider.ErrorReasonsFeature}, nil,
 			`table "main"."t" needs a host that reads schema.observed-columns`},
 		{"a check for a host that reads no constraints", []string{"CREATE TABLE t(a INTEGER CHECK (a > 0))"},

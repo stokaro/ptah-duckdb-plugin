@@ -211,7 +211,9 @@ What a read refuses, by name:
 - a schema besides `main` for a host that does not read namespaces
   (`schema.common-namespaces`): such a host could not tell it from a schema
   the database does not have. A read that selects `main` reads it alone;
-- a macro or a type made with `CREATE TYPE`, which the provider does not model;
+- a table macro, an overloaded macro, a macro without a readable definition,
+  or a type made with `CREATE TYPE`;
+- a scalar macro for a host without the `source.sql-statements` feature;
 - two constraints of one table under one name, such as two `CHECK`s over the
   same column: without names a read cannot tell them apart;
 - a view that names its columns (`CREATE VIEW v (a, b) AS ...`) and a comment

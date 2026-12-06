@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
 )
 
 // Refusal is an open the registry refuses. Code is the gRPC code the
@@ -67,6 +68,9 @@ func NewRegistry(policy extensionpolicy.Policy) Registry { return Registry{polic
 type instance struct {
 	db     *sql.DB
 	access Access
+	// macros keeps the CREATE MACRO source DuckDB's SQL catalog cannot
+	// expose completely, notably parameter defaults.
+	macros *macrostate.State
 	// key names the database for the locks of the process's sessions.
 	key string
 	// path is the canonical path of a file instance, and file what Stat
@@ -100,6 +104,9 @@ func (h *Handle) Key() string { return h.instance.key }
 
 // Access is the access mode the instance was opened in.
 func (h *Handle) Access() Access { return h.instance.access }
+
+// Macros returns the persistent macro source inventory of the database.
+func (h *Handle) Macros() *macrostate.State { return h.instance.macros }
 
 // Close returns the connection and closes the instance when it was the last
 // session of a file. Closing twice is harmless.
@@ -146,11 +153,11 @@ func (r *Registry) OpenFile(ctx context.Context, path string, access Access) (*H
 			return nil, err
 		}
 	}
-	connector, err := r.connector(ctx, path, access)
+	connector, macros, err := r.connector(ctx, path, access)
 	if err != nil {
 		return nil, err
 	}
-	opened := &instance{db: sql.OpenDB(connector), access: access, path: canonical, key: "file:" + canonical}
+	opened := &instance{db: sql.OpenDB(connector), access: access, macros: macros, path: canonical, key: "file:" + canonical}
 	if opened.file, err = os.Stat(path); err != nil {
 		_ = opened.db.Close()
 		return nil, refuse(codes.Unavailable, "the database file is not there after DuckDB opened it")
@@ -172,11 +179,11 @@ func (r *Registry) OpenMemory(ctx context.Context, name string) (*Handle, error)
 	if open := r.memory[name]; open != nil {
 		return r.attach(ctx, open)
 	}
-	connector, err := r.connector(ctx, memoryPath, ReadWrite)
+	connector, macros, err := r.connector(ctx, memoryPath, ReadWrite)
 	if err != nil {
 		return nil, err
 	}
-	opened := &instance{db: sql.OpenDB(connector), key: "memory:" + name}
+	opened := &instance{db: sql.OpenDB(connector), macros: macros, key: "memory:" + name}
 	handle, err := r.attach(ctx, opened)
 	if err != nil {
 		_ = opened.db.Close()
@@ -189,34 +196,23 @@ func (r *Registry) OpenMemory(ctx context.Context, name string) (*Handle, error)
 	return handle, nil
 }
 
-// connector opens one DuckDB instance. With no trusted extension it uses the
-// old deny-by-default DSN. Otherwise its first connection loads the verified
-// local artifacts and permanently disables external access before the
-// connector is returned to a session.
-func (r *Registry) connector(ctx context.Context, path string, access Access) (*duckdb.Connector, error) {
-	if r.policy.Empty() {
-		dsn, err := DSN(path, access)
-		if err != nil {
-			return nil, err
-		}
-		connector, err := duckdb.NewConnector(dsn, nil)
-		if err != nil {
-			return nil, classifyOpen(err, access)
-		}
-		return connector, nil
-	}
+// connector opens one DuckDB instance. Its first connection loads any trusted
+// artifacts, captures persistent macro definitions, and disables external
+// access before the connector is returned to a session.
+func (r *Registry) connector(ctx context.Context, path string, access Access) (*duckdb.Connector, *macrostate.State, error) {
 	artifacts, err := r.policy.Artifacts()
 	if err != nil {
-		return nil, refuse(codes.FailedPrecondition, err.Error())
+		return nil, nil, refuse(codes.FailedPrecondition, err.Error())
 	}
 	dsn, err := extensionDSN(path, access)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	macros := &macrostate.State{}
 	var once sync.Once
 	var initializeErr error
 	connector, err := duckdb.NewConnector(dsn, func(execer driver.ExecerContext) error {
-		once.Do(func() { initializeErr = initializeExtensions(ctx, execer, artifacts) })
+		once.Do(func() { initializeErr = initializeDatabase(ctx, execer, artifacts, macros) })
 		if initializeErr != nil {
 			return initializeErr
 		}
@@ -230,12 +226,12 @@ func (r *Registry) connector(ctx context.Context, path string, access Access) (*
 		return nil
 	})
 	if err != nil {
-		return nil, classifyOpen(err, access)
+		return nil, nil, classifyOpen(err, access)
 	}
-	return connector, nil
+	return connector, macros, nil
 }
 
-func initializeExtensions(ctx context.Context, execer driver.ExecerContext, artifacts []extensionpolicy.Artifact) error {
+func initializeDatabase(ctx context.Context, execer driver.ExecerContext, artifacts []extensionpolicy.Artifact, macros *macrostate.State) error {
 	for _, artifact := range artifacts {
 		path := extensionLoadPath(artifact.Path, runtime.GOOS)
 		statement := "LOAD '" + strings.ReplaceAll(path, "'", "''") + "'"
@@ -243,6 +239,18 @@ func initializeExtensions(ctx context.Context, execer driver.ExecerContext, arti
 			confineAfterFailure(ctx, execer)
 			return &extensionInitializationError{reason: fmt.Sprintf("trusted DuckDB extension %q could not be loaded", artifact.Name)}
 		}
+	}
+	connection, ok := execer.(interface {
+		driver.ExecerContext
+		driver.QueryerContext
+	})
+	if !ok {
+		confineAfterFailure(ctx, execer)
+		return &extensionInitializationError{reason: "DuckDB schema metadata could not be captured"}
+	}
+	if err := macros.Snapshot(ctx, connection); err != nil {
+		confineAfterFailure(ctx, execer)
+		return &extensionInitializationError{reason: "DuckDB schema metadata could not be captured"}
 	}
 	if _, err := execer.ExecContext(ctx, "SET enable_external_access=false", nil); err != nil {
 		return &extensionInitializationError{reason: "DuckDB external access could not be disabled after loading trusted extensions"}

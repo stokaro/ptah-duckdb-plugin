@@ -10,6 +10,7 @@ import (
 	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/coltype"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/duckdbsql"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
 
@@ -120,15 +121,42 @@ func TestRead_LeavesOutTemporaryObjects(t *testing.T) {
 	c.Assert(read, qt.DeepEquals, catalog.Schema{Name: "main"})
 }
 
+func TestRead_ScalarMacros(t *testing.T) {
+	c := testcheck.New(t)
+	path := seedFile(c, "macros.duckdb", []string{
+		`CREATE SCHEMA analytics`,
+		`CREATE MACRO analytics.hk_referrer(ref) AS CASE WHEN ref IS NULL THEN 'direct' ELSE ref END`,
+		`CREATE MACRO analytics.weighted(value, weight := coalesce(NULL, 2)) AS value * weight`,
+	})
+	var registry instances.Registry
+	handle := openFile(c, &registry, path, instances.ReadWrite)
+	read, err := catalog.Read(c.Context(), handle.Conn(), "macros", "analytics", handle.Macros())
+	c.Assert(err, qt.IsNil)
+	c.Assert(read.Macros, qt.HasLen, 2)
+	c.Assert(read.Macros[0].Name, qt.Equals, "hk_referrer")
+	c.Assert(read.Macros[0].Parameters, qt.DeepEquals, []catalog.MacroParameter{{Name: "ref"}})
+	c.Assert(read.Macros[0].Body, qt.Contains, "CASE")
+	c.Assert(read.Macros[1].Name, qt.Equals, "weighted")
+	c.Assert(read.Macros[1].Parameters, qt.HasLen, 2)
+	c.Assert(read.Macros[1].Parameters[0].Name, qt.Equals, "value")
+	c.Assert(read.Macros[1].Parameters[1].Name, qt.Equals, "weight")
+	c.Assert(read.Macros[1].Parameters[1].Default, qt.IsNotNil)
+	// DuckDB evaluates a default expression when it defines the macro and
+	// exports the resulting expression. The snapshot therefore preserves the
+	// default DuckDB will actually backfill.
+	c.Assert(*read.Macros[1].Parameters[1].Default, qt.Equals, "2")
+}
+
 func TestRead_FailurePath(t *testing.T) {
 	tests := []struct {
 		name       string
 		statements []string
 		reason     string
 	}{
-		{"macro", []string{"CREATE MACRO add1(a) AS a + 1"}, `schema "main" holds macro "add1", which the provider does not read`},
 		{"table macro", []string{"CREATE MACRO numbers(n) AS TABLE SELECT * FROM range(n)"},
 			`schema "main" holds table macro "numbers", which the provider does not read`},
+		{"overloaded macro", []string{"CREATE MACRO pick (a) AS a, (a, b) AS a + b"},
+			`schema "main" holds overloaded macro "pick", which the provider does not read`},
 		{"named type", []string{"CREATE TYPE mood AS ENUM ('sad', 'ok')"}, `schema "main" holds type "mood", which the provider does not read`},
 		{"two checks of one column", []string{"CREATE TABLE t(id INTEGER, CHECK (id > 0), CONSTRAINT named CHECK (id < 9))"},
 			`table "t" holds two constraints DuckDB names "t_id_check"; DuckDB keeps no constraint names, so a read cannot tell them apart`},

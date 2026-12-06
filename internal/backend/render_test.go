@@ -10,6 +10,7 @@ import (
 	"ptah.run/provider-sdk/provider"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/backend"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableop"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
@@ -75,4 +76,23 @@ func TestRender_ReportsNothingToAHostWithoutOmissions(t *testing.T) {
 	c.Assert(provider.ValidateRenderedBatch(description, request, result), qt.IsNil)
 	c.Assert(result.GetUnits(), qt.HasLen, 2)
 	c.Assert(omissionLines(result), qt.IsNil)
+}
+
+func TestRender_WritesScalarMacroOperations(t *testing.T) {
+	c := testcheck.New(t)
+	definition := macroobject.Definition{Parameters: []macroobject.Parameter{{Name: "value"}}, Body: "value + 1"}
+	change, err := macroobject.CaptureChange("change", macroobject.Owner("", "main", "increment"), nil, &definition)
+	c.Assert(err, qt.IsNil)
+	operation, err := macroobject.CaptureOperation("operation", change)
+	c.Assert(err, qt.IsNil)
+	description := provider.NegotiatedDescription(backend.Description(), backend.Description().GetFeatures())
+	request := &protocol.RenderRequest{Engine: "duckdb", TargetFeatures: description.GetEngines()[0].GetFeatures(), Changes: []*protocol.Change{{
+		Id: "operation", Object: proto.CloneOf(operation.GetValue().GetOwner()),
+		Operation: &protocol.Change_Native{Native: &protocol.NativeOperation{Value: operation, Role: protocol.NativeOperation_STATEMENT}},
+	}}}
+	result, err := backend.New().Render(context.Background(), request)
+	c.Assert(err, qt.IsNil)
+	c.Assert(provider.ValidateRenderedBatch(description, request, result), qt.IsNil)
+	c.Assert(result.GetUnits(), qt.HasLen, 1)
+	c.Assert(result.GetUnits()[0].GetSql(), qt.Equals, `CREATE MACRO "main"."increment"("value") AS (value + 1);`)
 }

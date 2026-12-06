@@ -134,6 +134,25 @@ The lock Ptah takes before it applies a plan or runs migrations is kept by the
 provider for the sessions of one process, which share the instance; DuckDB
 itself keeps every other process out of a file one process writes.
 
+## Scalar macros
+
+A Ptah host that negotiates `source.sql-statements` can inspect persistent
+DuckDB scalar macros and read their `CREATE MACRO` declarations alongside
+ordinary SQL schema statements. The provider keeps the schema and name, the
+parameter list and defaults, and the expression body. A simple declaration
+looks like this:
+
+```sql
+CREATE MACRO add_one(value) AS value + 1;
+```
+
+Declare a helper macro before any macro that calls it in the same SQL file.
+Ptah plans the helper before its caller and creates both before dependent
+views. Table macros and overloaded macros are refused. Macro bodies validated
+in the scratch catalog can call built-ins and earlier macros in the file.
+Bodies that need a live table or a macro from another file are outside this
+scope.
+
 ## Extensions and files
 
 DuckDB can download and load extensions and read or write files a statement
