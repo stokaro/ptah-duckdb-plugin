@@ -41,7 +41,8 @@ jobs:
           - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, exe: '', extension_platform: linux_arm64 }
           - { os: darwin, arch: arm64, runner: macos-15, exe: '', extension_platform: osx_arm64 }
           - { os: darwin, arch: amd64, runner: macos-15-intel, exe: '', extension_platform: osx_amd64 }
-          - { os: windows, arch: amd64, runner: windows-2025, exe: '.exe', extension_platform: windows_amd64 }
+          # duckdb-go links DuckDB's MinGW static library on Windows.
+          - { os: windows, arch: amd64, runner: windows-2025, exe: '.exe', extension_platform: windows_amd64_mingw }
     env:
       GOWORK: "off"
       CGO_ENABLED: "1"

@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -226,7 +227,8 @@ func (r *Registry) connector(ctx context.Context, path string, access Access) (*
 
 func initializeExtensions(ctx context.Context, execer driver.ExecerContext, artifacts []extensionpolicy.Artifact) error {
 	for _, artifact := range artifacts {
-		statement := "LOAD '" + strings.ReplaceAll(artifact.Path, "'", "''") + "'"
+		path := extensionLoadPath(artifact.Path, runtime.GOOS)
+		statement := "LOAD '" + strings.ReplaceAll(path, "'", "''") + "'"
 		if _, err := execer.ExecContext(ctx, statement, nil); err != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			_, _ = execer.ExecContext(cleanup, "SET enable_external_access=false", nil)
@@ -238,6 +240,17 @@ func initializeExtensions(ctx context.Context, execer driver.ExecerContext, arti
 		return &extensionInitializationError{reason: "DuckDB external access could not be disabled after loading trusted extensions"}
 	}
 	return nil
+}
+
+// extensionLoadPath returns a path DuckDB can read as a SQL string literal.
+// filepath.EvalSymlinks returns native backslash-separated paths on Windows,
+// but DuckDB's LOAD statement reads forward slashes without treating a path
+// component as a backslash escape.
+func extensionLoadPath(path, goos string) string {
+	if goos == "windows" {
+		return strings.ReplaceAll(path, `\`, "/")
+	}
+	return path
 }
 
 // extensionInitializationError identifies a trusted artifact that DuckDB
