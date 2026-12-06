@@ -179,6 +179,15 @@ options. Building HNSW consumes time and memory, and the index is unavailable
 between a separately committed drop and create. A change to the indexed vector
 type requires a data migration with new vectors.
 
+### Full-text search indexes
+
+When inspection finds an FTS-generated schema tied to a table in scope, it
+reports the index's generated schema and stops before planning. The catalog
+does not identify the original identifier column or the origin of the
+stopword data. An application can continue to own and rebuild its FTS index
+directly. A schema whose name starts with `fts_` remains ordinary when it
+does not have the generated catalog layout.
+
 ## Dev databases
 
 A command that takes `--dev-url`, such as `migrations lint` or `migrations
