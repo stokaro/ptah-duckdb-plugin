@@ -50,13 +50,7 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")
 	}
 	scope := selected(schemas, request.GetSchemas())
-	if err := catalog.CheckFTSOwnership(ctx, current.handle.Conn(), current.database, scope); err != nil {
-		if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
-			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
-		}
-		return nil, callFailed(ctx, "the provider could not read DuckDB FTS ownership")
-	}
-	if err := checkScope(scope, engine.GetFeatures()); err != nil {
+	if err := validateInspectionScope(ctx, current, scope, engine.GetFeatures()); err != nil {
 		return nil, err
 	}
 	reads, err := readSchemas(ctx, current, scope)
@@ -118,6 +112,16 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		snapshot.ScopeBindings = append(snapshot.ScopeBindings, binding)
 	}
 	return snapshot, nil
+}
+
+func validateInspectionScope(ctx context.Context, current *session, scope, features []string) error {
+	if err := catalog.CheckFTSOwnership(ctx, current.handle.Conn(), current.database, scope); err != nil {
+		if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
+			return providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
+		}
+		return callFailed(ctx, "the provider could not read DuckDB FTS ownership")
+	}
+	return checkScope(scope, features)
 }
 
 func macroCoverageKnowledge(request *protocol.InspectRequest) *protocol.ModelKnowledge {
