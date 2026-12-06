@@ -12,9 +12,38 @@ import (
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/backend"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/migrationunits"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/testcheck"
 )
+
+func TestHostAppliesAnOwnedFTSMigration(t *testing.T) {
+	c := testcheck.New(t)
+	_, policy := configuredFTSPolicy(c)
+	path := filepath.Join(c.TempDir(), "host-search.duckdb")
+	definition := ftsstate.Definition{Schema: "main", Table: "chunk", Identifier: "id", Fields: []string{"body"},
+		Stemmer: "porter", Stopwords: "none", Ignore: "[^a-z]", StripAccents: true, Lower: true}
+	create, err := definition.CreateSQL()
+	c.Assert(err, qt.IsNil)
+	drop, err := definition.DropSQL()
+	c.Assert(err, qt.IsNil)
+	dir := writeFiles(c, map[string]string{
+		"1_search.up.sql": "CREATE TABLE chunk(id INTEGER PRIMARY KEY, body VARCHAR);\n" +
+			"INSERT INTO chunk VALUES (1, 'blue bicycle'), (2, 'yellow train');\n" + create + ";\n",
+		"1_search.down.sql": drop + ";\nDROP TABLE chunk;\n",
+	})
+	output, err := hostCommand(c, "migrations", "up", "--tx-mode", "file", "--db-url", fileAddress(path), "--migrations-dir", dir)
+	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
+
+	registry := instances.NewRegistry(policy)
+	handle, err := registry.OpenFile(c.Context(), path, instances.ReadOnly)
+	c.Assert(err, qt.IsNil)
+	defer func() { _ = handle.Close() }()
+	owned, err := ftsstate.Read(c.Context(), handle.Conn(), "host-search", definition.GeneratedSchema())
+	c.Assert(err, qt.IsNil)
+	c.Assert(owned.Definition, qt.DeepEquals, definition)
+	c.Assert(ftsMatches(c, handle.Conn()), qt.DeepEquals, []int{1})
+}
 
 func TestFTSMigrationReplayKeepsOwnershipInScope(t *testing.T) {
 	c := testcheck.New(t)
