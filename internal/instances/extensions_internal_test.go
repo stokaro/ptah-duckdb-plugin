@@ -50,6 +50,14 @@ func TestInitializeExtensions_ConfinesTheDatabaseAfterALoadFailure(t *testing.T)
 	})
 }
 
+func TestExtensionLoadPath_UsesForwardSlashesOnWindows(t *testing.T) {
+	c := testcheck.New(t)
+	c.Assert(extensionLoadPath(`D:\a\_temp\fts.duckdb_extension`, "windows"), qt.Equals,
+		`D:/a/_temp/fts.duckdb_extension`)
+	c.Assert(extensionLoadPath(`/tmp/with\backslash/fts.duckdb_extension`, "linux"), qt.Equals,
+		`/tmp/with\backslash/fts.duckdb_extension`)
+}
+
 func TestRegistry_RefusesAnIncompatibleTrustedExtensionBeforeOpeningASession(t *testing.T) {
 	c := testcheck.New(t)
 	path := filepath.Join(c.TempDir(), "fts.duckdb_extension")
