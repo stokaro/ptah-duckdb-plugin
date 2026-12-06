@@ -6,10 +6,12 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	qt "github.com/frankban/quicktest"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
+	"ptah.run/provider-sdk/provider"
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/extensionpolicy"
@@ -140,13 +142,30 @@ func TestProviderRefusesUnownedFTSInTheSourceSchemaScope(t *testing.T) {
 	)
 	c.Assert(handle.Close(), qt.IsNil)
 
-	client := startReaderWithEnvironment(c, readerFeatures(), []string{extensionpolicy.EnvironmentVariable + "=" + text})
+	olderFeatures := slices.DeleteFunc(readerFeatures(), func(feature string) bool { return feature == provider.SQLStatementsFeature })
+	for _, row := range []struct {
+		name     string
+		features []string
+		refusal  string
+	}{
+		{"older host", olderFeatures, `FTS schema "fts_main_chunk" for table "main"\."chunk" has no verified owner definition;.*`},
+		{"native reader", provider.TwoWayFeatures(), `FTS schema "fts_main_chunk" has no provider-owned index definition`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checkUnownedFTSScope(testcheck.New(t), text, path, row.features, row.refusal)
+		})
+	}
+}
+
+func checkUnownedFTSScope(c *qt.C, policy, path string, features []string, refusal string) {
+	c.Helper()
+	client := startReaderWithEnvironment(c, features, []string{extensionpolicy.EnvironmentVariable + "=" + policy})
 	session, err := client.Open(c.Context(), openRequest(fileAddress(path)+"?access_mode=read_only"))
 	c.Assert(err, qt.IsNil)
 	c.Cleanup(func() { _ = client.CloseSession(c.Context(), session.GetId()) })
 
 	snapshot, err := client.Inspect(c.Context(), &protocol.InspectRequest{SessionId: session.GetId(), Schemas: []string{"main"}})
-	c.Assert(err, qt.ErrorMatches, `provider inspect failed \(FailedPrecondition\): FTS schema "fts_main_chunk" for table "main"\."chunk" has no verified owner definition;.*`)
+	c.Assert(err, qt.ErrorMatches, `provider inspect failed \(FailedPrecondition\): `+refusal)
 	c.Assert(snapshot, qt.IsNil)
 
 	snapshot, err = client.Inspect(c.Context(), &protocol.InspectRequest{SessionId: session.GetId(), Schemas: []string{"fts_application"}})

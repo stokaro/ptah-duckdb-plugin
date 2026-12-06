@@ -200,12 +200,41 @@ type requires a data migration with new vectors.
 
 ### Full-text search indexes
 
-When inspection finds an FTS-generated schema tied to a table in scope, it
-reports the index's generated schema and stops before planning. The catalog
-does not identify the original identifier column or the origin of the
-stopword data. An application can continue to own and rebuild its FTS index
-directly. A schema whose name starts with `fts_` remains ordinary when it
-does not have the generated catalog layout.
+Configure trusted FTS and use a Ptah host that reads provider-owned SQL
+statements and resolves their database context. Declare the source table and
+one full-text index over it. State the identifier, every indexed text column
+in order, and all five settings explicitly.
+
+```sql
+CREATE TABLE chunk (id INTEGER PRIMARY KEY, body VARCHAR);
+PRAGMA create_fts_index('chunk', 'id', 'body',
+  stemmer = 'porter', stopwords = 'none', ignore = '[^a-z]',
+  strip_accents = true, lower = true);
+```
+
+The identifier must be the table's single primary key column. Indexed fields
+must be text. The supported stemmers are `porter` and `none`. Use the
+bundled `english` stopword list or `none`.
+
+Ptah records the definition and verifies the generated catalog before it
+plans changes to the index. Inspection exports the index as one object and
+leaves its generated tables and macros under its ownership. An unrelated
+additive change leaves the index in place. A change to its definition plans
+a rebuild in one transaction. If the rebuild fails, DuckDB rolls back the
+new index and leaves the previous one in place.
+
+The index contains the source rows present when it was built. An unchanged
+plan says its definition matches. Rebuild the index to add source rows
+written since the previous build. For an explicit versioned migration, the
+leading SQL comment `/* ptah:owned-fts */` opts a pragma into ownership
+tracking. To rebuild with that syntax, add `overwrite = true` as the last
+option to the marked create pragma.
+
+An application that creates its own index keeps control of its rebuilds.
+Ptah refuses to inspect the source schema until it can verify the index's
+ownership. DuckDB's catalog leaves out the original
+identifier and stopword source, so Ptah does not infer a definition for these
+indexes. Prefix-only schemas remain ordinary schemas.
 
 ## Dev databases
 

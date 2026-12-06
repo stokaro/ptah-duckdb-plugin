@@ -6,6 +6,7 @@ import (
 	"google.golang.org/grpc/status"
 	protocol "ptah.run/provider-sdk/protocol/experimental"
 
+	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/commonobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/tableplan"
 )
@@ -19,8 +20,16 @@ func (p *Provider) ValidateSchema(ctx context.Context, request *protocol.Validat
 		return nil, status.FromContextError(err).Err()
 	}
 	result := &protocol.SchemaValidation{Complete: true}
+	tables := make(map[ftsSource]catalog.Table)
 	hold := func(table *protocol.DeclaredTable) error {
-		_, err := p.hold(ctx, table)
+		held, err := p.hold(ctx, table)
+		if err == nil {
+			schema := table.GetSchema()
+			if schema == "" {
+				schema = defaultSchema
+			}
+			tables[ftsSource{schema: schema, table: table.GetName()}] = held
+		}
 		return err
 	}
 	for _, problem := range tableplan.Validate(request, hold) {
@@ -30,6 +39,7 @@ func (p *Provider) ValidateSchema(ctx context.Context, request *protocol.Validat
 		result.Diagnostics = append(result.Diagnostics, &protocol.SchemaDiagnostic{Code: protocol.SchemaDiagnostic_UNSUPPORTED_FEATURE, Kind: refusal.Kind,
 			Object: refusal.Object, Message: refusal.Reason})
 	}
+	result.Diagnostics = append(result.Diagnostics, validateFTSDeclarations(request, tables)...)
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}

@@ -246,7 +246,7 @@ func Description() *protocol.Description {
 // exact policy without exposing its deployment paths.
 func DescriptionWithExtensionPolicy(policy extensionpolicy.Policy) *protocol.Description {
 	features := providerFeatures(policy)
-	return &protocol.Description{
+	description := &protocol.Description{
 		Revision:         provider.Revision,
 		MinContract:      &protocol.ContractVersion{Major: provider.Revision, Minor: minimumContract},
 		ProviderId:       ProviderID,
@@ -285,6 +285,10 @@ func DescriptionWithExtensionPolicy(policy extensionpolicy.Policy) *protocol.Des
 			}},
 		}},
 	}
+	if policy.Enabled(extensionpolicy.FTS) {
+		enableFTSModel(description.Engines[0])
+	}
+	return description
 }
 
 // negotiatedFeatures is the engine's feature list as the host holds it: the

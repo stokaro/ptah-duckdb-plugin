@@ -38,20 +38,20 @@ func assertHostMacroDependencies(c *qt.C, path, base string) {
 	`
 	plan, err := planSchema(c, path, desired)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", plan))
-	assertMacroOrder(c, plan, `CREATE MACRO "main"."z_helper"`, `CREATE MACRO "main"."a_caller"`, `CREATE VIEW "main"."v"`)
+	assertStatementOrder(c, plan, `CREATE MACRO "main"."z_helper"`, `CREATE MACRO "main"."a_caller"`, `CREATE VIEW "main"."v"`)
 	output, err := applySchema(c, path, desired)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	c.Assert(rows(c, path, "SELECT result FROM v"), qt.DeepEquals, []string{"42"})
 
 	plan, err = planSchema(c, path, base)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", plan))
-	assertMacroOrder(c, plan, `DROP VIEW "main"."v"`, `DROP MACRO "main"."a_caller"`, `DROP MACRO "main"."z_helper"`)
+	assertStatementOrder(c, plan, `DROP VIEW "main"."v"`, `DROP MACRO "main"."a_caller"`, `DROP MACRO "main"."z_helper"`)
 	output, err = applySchema(c, path, base)
 	c.Assert(err, qt.IsNil, qt.Commentf("%s", output))
 	c.Assert(scalarMacroNames(c, path), qt.HasLen, 0)
 }
 
-func assertMacroOrder(c *qt.C, plan string, statements ...string) {
+func assertStatementOrder(c *qt.C, plan string, statements ...string) {
 	c.Helper()
 	offset := -1
 	for _, statement := range statements {

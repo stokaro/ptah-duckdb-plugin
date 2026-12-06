@@ -220,6 +220,8 @@ What a read refuses, by name:
   on a view's column;
 - an index with an unknown method, or an HNSW index without trusted VSS
   and a host that reads `schema.index-methods`;
+- an FTS index without verified ownership, trusted FTS, or a host that can
+  read its native definition;
 - anything the host did not negotiate a way to receive: a table needs
   `schema.observed-columns`, a primary key `schema.observed-primary-keys`, a
   `CHECK` or foreign key `schema.observed-constraints`, a `UNIQUE` over
@@ -495,6 +497,10 @@ runs.
 With trusted VSS, Ptah can inspect and declare an HNSW index on one fixed-size
 `FLOAT` array column. See [Persistent HNSW indexes](docs/usage.md#persistent-hnsw-indexes)
 for the supported settings and migration behavior.
+
+With trusted FTS, Ptah can inspect and manage a full-text index and its
+generated schema as one owned object. See
+[Full-text search indexes](docs/usage.md#full-text-search-indexes).
 
 One policy applies to live, scratch and provisioned dev databases. The
 negotiated feature set includes `duckdb.extension.fts` or

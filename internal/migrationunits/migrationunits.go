@@ -36,7 +36,7 @@ const (
 	// SettingReason refuses a statement that changes a session setting.
 	SettingReason = "the statement changes a setting, which would not reach the statements after it; remove it"
 	// FTSReason refuses a lifecycle pragma whose options cannot establish ownership.
-	FTSReason = "the provider cannot manage the FTS index from this pragma; use a literal source and state every supported option without overwrite"
+	FTSReason = "the provider cannot manage the FTS index from this pragma; use a literal source and state every supported option"
 	// FTSTrustReason refuses an FTS lifecycle statement without its approved runtime.
 	FTSTrustReason = "this migration needs the configured trusted DuckDB FTS extension"
 	// LexingReason refuses a body the provider cannot read into statements.

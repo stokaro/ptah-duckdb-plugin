@@ -50,7 +50,13 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		return nil, callFailed(ctx, "the provider could not read the DuckDB catalog")
 	}
 	scope := selected(schemas, request.GetSchemas())
-	if err := validateInspectionScope(ctx, current, scope, engine.GetFeatures()); err != nil {
+	fts, err := inspectFTS(ctx, current, scope, engine.GetFeatures())
+	if err != nil {
+		return nil, err
+	}
+	scope = withoutGeneratedFTSSchemas(scope, fts)
+	schemas = withoutGeneratedFTSSchemas(schemas, fts)
+	if err := checkScope(scope, engine.GetFeatures()); err != nil {
 		return nil, err
 	}
 	reads, err := readSchemas(ctx, current, scope)
@@ -68,38 +74,17 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 		Coverage:        &protocol.ModelCoverage{Representation: protocol.ValueInput_OBSERVED},
 		ReservedObjects: reserved,
 	}
-	snapshot.Coverage.Kinds = []*protocol.ModelKindCoverage{{Model: macroobject.ObservedModel(), Knowledge: macroCoverageKnowledge(request)}}
-	for _, schema := range scope {
-		snapshot.Coverage.Kinds[0].Regions = append(snapshot.Coverage.Kinds[0].Regions, &protocol.ModelNamespaceKnowledge{
-			Scope: namespace(current.database, schema), Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE},
-		})
-	}
+	snapshot.Coverage.Kinds = []*protocol.ModelKindCoverage{inspectionModelCoverage(macroobject.ObservedModel(), request, current.database, scope)}
 	for _, read := range reads {
-		if len(read.Macros) != 0 && !slices.Contains(engine.GetFeatures(), provider.SQLStatementsFeature) {
-			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition,
-				fmt.Sprintf("macro %q.%q needs a host that reads %s", read.Name, read.Macros[0].Name, provider.SQLStatementsFeature))
-		}
-		if len(read.Macros) != 0 && !slices.Contains(engine.GetFeatures(), provider.ValueContextFeature) {
-			return nil, providerruntime.ErrorWithReason(codes.FailedPrecondition,
-				fmt.Sprintf("macro %q.%q needs a host that reads %s", read.Name, read.Macros[0].Name, provider.ValueContextFeature))
-		}
 		for _, table := range read.Tables {
 			snapshot.Tables = append(snapshot.Tables, observedTable(current.database, read.Name, table, engine.GetFeatures()))
 		}
-		for _, macro := range read.Macros {
-			definition := macroobject.Definition{Body: macro.Body, Parameters: make([]macroobject.Parameter, len(macro.Parameters))}
-			for i, parameter := range macro.Parameters {
-				definition.Parameters[i] = macroobject.Parameter{Name: parameter.Name, Type: parameter.Type, Default: parameter.Default}
-			}
-			captured, err := macroobject.Capture("", protocol.ValueInput_OBSERVED, macroobject.Owner(current.database, read.Name, macro.Name), definition)
-			if err != nil {
-				return nil, callFailed(ctx, "the provider could not capture a DuckDB macro")
-			}
-			snapshot.NativeObjects = append(snapshot.NativeObjects, captured.GetValue())
-			snapshot.Coverage.Subjects = append(snapshot.Coverage.Subjects, &protocol.ModelSubjectCoverage{Kind: macroobject.Kind,
-				Subject: captured.GetValue().GetOwner(), NormalizedSubject: captured.GetNormalizedOwner(),
-				Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
+		if err := appendInspectedMacros(ctx, current.database, read, snapshot); err != nil {
+			return nil, err
 		}
+	}
+	if err := appendInspectedFTS(snapshot, request, current.database, scope, fts); err != nil {
+		return nil, err
 	}
 	if kinds := engine.GetCommonObjects().GetKinds(); len(kinds) > 0 {
 		snapshot.CommonObjects = observedCommonObjects(current.database, reads, kinds)
@@ -114,21 +99,48 @@ func (p *Provider) Inspect(ctx context.Context, request *protocol.InspectRequest
 	return snapshot, nil
 }
 
-func validateInspectionScope(ctx context.Context, current *session, scope, features []string) error {
-	if err := catalog.CheckFTSOwnership(ctx, current.handle.Conn(), current.database, scope); err != nil {
-		if unsupported, found := errors.AsType[*catalog.Unsupported](err); found {
-			return providerruntime.ErrorWithReason(codes.FailedPrecondition, unsupported.Reason)
-		}
-		return callFailed(ctx, "the provider could not read DuckDB FTS ownership")
+func appendInspectedMacros(ctx context.Context, database string, read catalog.Schema, snapshot *protocol.Schema) error {
+	if len(read.Macros) == 0 {
+		return nil
 	}
-	return checkScope(scope, features)
+	for _, feature := range []string{provider.SQLStatementsFeature, provider.ValueContextFeature} {
+		if !slices.Contains(snapshot.GetTargetFeatures(), feature) {
+			return providerruntime.ErrorWithReason(codes.FailedPrecondition,
+				fmt.Sprintf("macro %q.%q needs a host that reads %s", read.Name, read.Macros[0].Name, feature))
+		}
+	}
+	for _, macro := range read.Macros {
+		definition := macroobject.Definition{Body: macro.Body, Parameters: make([]macroobject.Parameter, len(macro.Parameters))}
+		for i, parameter := range macro.Parameters {
+			definition.Parameters[i] = macroobject.Parameter{Name: parameter.Name, Type: parameter.Type, Default: parameter.Default}
+		}
+		captured, err := macroobject.Capture("", protocol.ValueInput_OBSERVED, macroobject.Owner(database, read.Name, macro.Name), definition)
+		if err != nil {
+			return callFailed(ctx, "the provider could not capture a DuckDB macro")
+		}
+		appendObservedObject(snapshot, captured)
+	}
+	return nil
 }
 
-func macroCoverageKnowledge(request *protocol.InspectRequest) *protocol.ModelKnowledge {
-	if len(request.GetSchemas()) == 0 {
-		return &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}
+func inspectionModelCoverage(model *protocol.ValueModel, request *protocol.InspectRequest, database string, scope []string) *protocol.ModelKindCoverage {
+	coverage := &protocol.ModelKindCoverage{Model: model, Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}}
+	if len(request.GetSchemas()) != 0 {
+		coverage.Knowledge = &protocol.ModelKnowledge{State: protocol.ModelKnowledge_UNINSPECTED, Reason: "schemas outside the requested inspection scope were not read"}
 	}
-	return &protocol.ModelKnowledge{State: protocol.ModelKnowledge_UNINSPECTED, Reason: "schemas outside the requested inspection scope were not read"}
+	for _, schema := range scope {
+		coverage.Regions = append(coverage.Regions, &protocol.ModelNamespaceKnowledge{Scope: namespace(database, schema),
+			Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
+	}
+	return coverage
+}
+
+func appendObservedObject(snapshot *protocol.Schema, captured *protocol.NormalizedValue) {
+	value := captured.GetValue()
+	snapshot.NativeObjects = append(snapshot.NativeObjects, value)
+	snapshot.Coverage.Subjects = append(snapshot.Coverage.Subjects, &protocol.ModelSubjectCoverage{Kind: value.GetKind(),
+		Subject: value.GetOwner(), NormalizedSubject: captured.GetNormalizedOwner(),
+		Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
 }
 
 // reserve takes the provider's own tables out of reads and returns them as

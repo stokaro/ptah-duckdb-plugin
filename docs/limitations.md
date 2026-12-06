@@ -47,7 +47,8 @@ describe:
 | A `UNIQUE` constraint over more than one column, for a Ptah that does not read `schema.observed-unique-constraints` | Such a Ptah has no field for it. |
 | Two constraints of one table under one name, such as two `CHECK`s on the same column | DuckDB keeps no constraint names, so a read cannot tell them apart. |
 | A view that names its columns, and a comment on a view's column | The provider does not describe them yet. |
-| An index with a method other than DuckDB's ART index | The provider creates and reads ART indexes only. |
+| An index with a method other than ART or supported HNSW | [Persistent HNSW indexes](usage.md#persistent-hnsw-indexes) lists the trusted runtime and supported settings. |
+| An FTS index without verified ownership | The catalog cannot recover its full declaration. See [Full-text search indexes](usage.md#full-text-search-indexes). |
 | A column with a compression | The observed column has no field for it. |
 | A schema other than `main`, for a Ptah that does not read `schema.common-namespaces` | Such a Ptah could not tell it from a schema the database does not have. Select `main` to read it alone. |
 
@@ -59,7 +60,7 @@ describe:
 | A `STORED` generated column | [Defaults and generated columns](declarations.md#defaults-and-generated-columns) |
 | A `UNIQUE` over an expression, one over several columns for a Ptah that does not read UNIQUE constraints, and a constraint that is not enforced | [Keys and constraints](declarations.md#keys-and-constraints) |
 | A foreign key rule other than `NO ACTION` or `RESTRICT`, a deferrable key, `MATCH`, a key into another schema | [Keys and constraints](declarations.md#keys-and-constraints) |
-| A partial index, another method, an operator class, `INCLUDE`, storage parameters, a key order or `NULLS` placement, `NULLS NOT DISTINCT`, an invisible index | [Indexes](declarations.md#indexes) |
+| A partial index, an unknown method or setting, an operator class, `INCLUDE`, a key order or `NULLS` placement, `NULLS NOT DISTINCT`, an invisible index | [Indexes](declarations.md#indexes) |
 | A materialized view, `WITH CHECK OPTION`, a sequence with a cache, an owner or another type, a comment on a schema, a role, a grant | [Views, sequences, schemas and comments](declarations.md#views-sequences-schemas-and-comments) |
 | A table collation, a storage engine, a trigger, custom table SQL | DuckDB has none of them. |
 

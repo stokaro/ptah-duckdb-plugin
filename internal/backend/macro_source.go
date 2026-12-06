@@ -15,6 +15,8 @@ import (
 
 	"github.com/stokaro/ptah-duckdb-plugin/internal/catalog"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/ddl"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsmodel"
+	"github.com/stokaro/ptah-duckdb-plugin/internal/ftsstate"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/instances"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/macroobject"
 	"github.com/stokaro/ptah-duckdb-plugin/internal/macrostate"
@@ -28,8 +30,7 @@ func macroStatements() []*protocol.SQLStatementClaim {
 	}
 }
 
-// DecodeSource captures the provider's scalar macro declarations. The shared
-// frontend retains ordinary tables, indexes, views, sequences, and comments.
+// DecodeSource captures scalar macros and managed full-text indexes.
 func (p *Provider) DecodeSource(ctx context.Context, request *protocol.DecodeSourceRequest) (*protocol.DecodedSource, error) {
 	description := p.negotiatedDescription(ctx)
 	if err := provider.ValidateSourceRequest(description, request); err != nil {
@@ -37,7 +38,7 @@ func (p *Provider) DecodeSource(ctx context.Context, request *protocol.DecodeSou
 	}
 	result := &protocol.DecodedSource{Complete: true}
 	for _, source := range request.GetDocuments() {
-		document, err := decodeMacroDocument(ctx, source)
+		document, err := decodeDocument(ctx, source)
 		if err != nil {
 			return nil, providerruntime.ErrorWithReason(codes.InvalidArgument, err.Error())
 		}
@@ -46,9 +47,9 @@ func (p *Provider) DecodeSource(ctx context.Context, request *protocol.DecodeSou
 	return result, nil
 }
 
-func decodeMacroDocument(ctx context.Context, source *protocol.SourceDocument) (*protocol.DecodedSourceDocument, error) {
+func decodeDocument(ctx context.Context, source *protocol.SourceDocument) (*protocol.DecodedSourceDocument, error) {
 	if source.GetFormat() != protocol.SourceDocument_SQL {
-		return nil, fmt.Errorf("DuckDB macros require a SQL schema declaration")
+		return nil, fmt.Errorf("DuckDB native objects require a SQL schema declaration")
 	}
 	registry := instances.Registry{}
 	handle, err := registry.OpenMemory(ctx, "macro-declarations")
@@ -63,18 +64,29 @@ func decodeMacroDocument(ctx context.Context, source *protocol.SourceDocument) (
 			Model: proto.CloneOf(model), Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
 	}
 	for i, fragment := range source.GetFragments() {
-		captured, err := decodeMacro(ctx, handle, fragment, "macro-"+strconv.Itoa(i))
+		captured, err := decodeNativeDeclaration(ctx, handle, fragment, "declaration-"+strconv.Itoa(i))
 		if err != nil {
 			return nil, err
 		}
 		document.Fragments = append(document.Fragments, &protocol.DecodedSourceFragment{Id: fragment.GetId(),
 			Values: []*protocol.SourceModelValue{{Placement: protocol.SourceModelValue_NATIVE_OBJECT, Value: captured,
 				Source: &protocol.SourceTrace{DocumentId: source.GetId(), FragmentId: fragment.GetId(), Root: protocol.SourceTrace_CONTENT}}}})
-		document.Coverage.Subjects = append(document.Coverage.Subjects, &protocol.ModelSubjectCoverage{Kind: macroobject.Kind,
+		document.Coverage.Subjects = append(document.Coverage.Subjects, &protocol.ModelSubjectCoverage{Kind: captured.GetValue().GetKind(),
 			Subject: proto.CloneOf(captured.GetValue().GetOwner()), NormalizedSubject: proto.CloneOf(captured.GetNormalizedOwner()),
 			Knowledge: &protocol.ModelKnowledge{State: protocol.ModelKnowledge_COMPLETE}})
 	}
 	return document, nil
+}
+
+func decodeNativeDeclaration(ctx context.Context, handle *instances.Handle, fragment *protocol.SourceFragment, id string) (*protocol.NormalizedValue, error) {
+	if fragment.GetSelector() == ftsmodel.Claim {
+		definition, err := ftsstate.ParseDeclaration(fragment.GetSql())
+		if err != nil {
+			return nil, err
+		}
+		return ftsmodel.Capture(id, protocol.ValueInput_DESIRED, "", definition)
+	}
+	return decodeMacro(ctx, handle, fragment, id)
 }
 
 func decodeMacro(ctx context.Context, handle *instances.Handle, fragment *protocol.SourceFragment, id string) (*protocol.NormalizedValue, error) {
